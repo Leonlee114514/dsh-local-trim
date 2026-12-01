@@ -2,6 +2,8 @@
 
 给本地小模型用的 DSH 裁剪插件。命中本地 provider 时收窄上下文，其余一律原样放行。
 
+![控制面板：接管状态、最近一次装配的裁剪前后字符数、模型 provider 列表、本机模型一键配置与导入](docs/screenshots/panel-overview.png)
+
 DSH 的默认设定是按云端大模型配的：几十个工具、上万字系统提示词。本地模型的窗口通常只有 16K–64K，装不下就报 `CONTEXT_WINDOW_EXCEEDED`。而 DSH 没有「按模型裁工具」的开关 —— `dsh-tools` 的 Config 只有 `mode` / `maxParallel`，agent preset 只能声明插件，唯一的原语 `tools.restrict({ allow })` 也只影响当前 agent 及其子 agent。
 
 这个插件补的就是这一层：
