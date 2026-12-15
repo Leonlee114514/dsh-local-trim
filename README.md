@@ -37,7 +37,7 @@ llama.cpp / Ollama / vLLM / LM Studio，本机或局域网都行。端点探测�
 
 ```bash
 dsh plugin add dsh-local-trim
-dsh plugin add dsh-local-trim@0.5.8   # 钉版本
+dsh plugin add dsh-local-trim@0.6.0   # 钉版本
 ```
 
 ### 2. 从 GitHub 装（需要机器上有 git）
@@ -318,7 +318,7 @@ plugins:
 
 1. `tools.restrict` 只认全局工具名。传 scoped 名会让整批失败，得从错误消息里抠出被拒的名字、下一轮跳过。
 2. waterfall 的 `next()` 不收参数。裁剪要在 `await next()` 之后对返回值做。
-3. 别跟 dsh-purge 的 400 ms 心跳抢 `slot.rewrite`。要转发 `Symbol.for('dsh-purge.assembleGuard')`。
+3. 别跟 dsh-purge 的 400 ms 心跳抢 `slot.rewrite`。要转发 guard symbol —— **而且是一组**：`dsh-purge-safe` 2.0.5 认 `Symbol.for('dsh-purge-safe.assembleGuard')`，更早的认 `Symbol.for('dsh-purge.assembleGuard')`。只转后者会让 purge 找不到 slot、重装访问器把本插件压进内层，注入一个字都裁不掉（实测 15000/15000）而自检照样绿。
 4. 注入段必须 `interpolate: false`，且保留头 80 / 尾 96 字符。宿主 `dsh-agent-loop` 会检查 `globalThis.__dshPurgeHungPrompt()` 的头尾是否还在，缺一个就把整份原文再前置一遍。
 5. `llm-pi-ai` 改 `defaultContextWindow` 要重启实例才生效。
 6. 热重载会留下上一实例的包装器，必须叠加而不是跳过 —— 用每次 `apply` 不同的实例 token，不能靠全局布尔。
@@ -351,6 +351,23 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 
 配置项 `modelDirs` 可以再补几个目录，支持 `~`。参数能力靠 `--help` 探测：老版 llama-server 没有 `--fit` 就自动换 `--n-gpu-layers 99`，且不下发 KV 量化。
 
+## 兼容的宿主版本
+
+`0.6.0` 起同时适配 **DSH 0.2.2 与 0.3.0**（0.3.0 现为 npm `latest`），两版共用同一份代码，靠能力探测分流，不做版本号判断。
+
+0.3.0 改动的四处都**不会抛在显眼的地方**，所以这里列清楚它们各自会让什么静默失效：
+
+| 0.3.0 的改动 | 不跟上会怎样 | 插件怎么分流 |
+|---|---|---|
+| `tools.schemas()` / `definitions()` 被删 | 工具面裁剪整块失效，面板照样显示「白名单 15 项」 | 先 `getAll(agent)`，失败退回 `schemas(agent)`；两个都抛才放弃 |
+| `restrict` 拒绝文案 `global` → `inherited` | 被拒的 scoped 名抠不出来，每轮整批不裁剪 | 正则两种措辞都认，允许混搭 |
+| `WebRoute.auth` 默认 `'required'` | 没有 Peer 时面板路由整片 503 | 15 条路由显式 `auth: 'anonymous'`（回环口，安全由自带 `guard()` 管） |
+| `sessionProjections.stateOf()` 标 deprecated | 每轮装配刷一条 warn，日志被填满 | 先 `agent.model.current()`，投影只作兜底 |
+
+`engines.dsh` 仍是 `>=0.1.7-rc.1`：宿主的兼容检查带 `includePrerelease: true`（`dsh-app-boot/src/plugin-compatibility.ts:51`），prerelease 版本本来就在范围内，不需要放宽区间。
+
+`test/compat.mjs` 把上面四条钉成回归，判据是「restrict 真的被调到了」而不是「没抛错」。
+
 ## 已知边界
 
 - 只做进程内裁剪，不碰权重、不改第三方源码。
@@ -363,7 +380,7 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 ## 开发
 
 ```bash
-npm run verify         # check + test：25 个文件语法 + 12 套单元 + 跨平台推演
+npm run verify         # check + test：26 个文件语法 + 13 套单元 + 跨平台推演
 npm run check          # 逐文件 node --check
 npm run test           # 全部套件
 npm run test:portable  # 三平台路径推演

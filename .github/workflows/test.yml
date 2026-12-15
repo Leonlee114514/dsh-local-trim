@@ -81,6 +81,11 @@ jobs:
       # 看它优雅退化还是崩。三平台各来一遍。
       - name: Stranger machine (no GPU, no models, empty PATH)
         run: node test/stranger.mjs
+      # 宿主 0.2.2 ⇄ 0.3.0 的 API 形状兼容。这条单独存在是因为其余套件的假 ctx
+      # 都是按 0.2.2 搭的（schemas() 在、restrict 报 "unknown global tool"），
+      # 而 0.3.0 把这两样都改了 —— 不测就等着「面板说裁了、实际没裁」。
+      - name: Host API shape compatibility (0.2.2 vs 0.3.0)
+        run: node test/compat.mjs
 
       # process.platform 会在 import 时求值，所以「假装自己是 Linux/macOS」是可行的：
       # 三个平台各跑一遍，缺任何一个是漏测（本机是 Windows，最容易漏的就是另两个）。

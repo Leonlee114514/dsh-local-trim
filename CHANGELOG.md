@@ -4,6 +4,48 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.6.0] - 2026-12-16
+
+一句话：**适配 DSH 0.3.0（现为 `latest`），同时不丢 0.2.2 —— 0.3.0 改了三处 API 形状、一处错误文案、一处路由默认值，其中两处会让裁剪「整块静默失效」而不是报错。**
+
+0.3.0 的改动有个共同形状：**没有一处抛在显眼的地方**。`tools.schemas()` 没了、`restrict` 的拒绝文案换了词、`WebRoute.auth` 默认值从「无」变成 `'required'` —— 三样单独看都是小改，合起来的效果是面板显示「工具白名单 15 项 / 已裁剪 2213 字符」，实际一个 `restrict` 都没装上、桥接口整片 503。所以这一版的重点不是「加功能」，是**把判据从「没抛错」换成「真的调到了」**。
+
+同时顺手挖出两处与 0.3.0 无关、但在现役 0.2.2 上就已经在悄悄做错事的接缝（第一条和第六条），一并修掉。
+
+### 0.3.0 适配（五处）
+
+**① `tools.schemas()` 被删（P0）。** 0.3.0 把 `schemas()` 和 `definitions()` 从 ToolRegistry 上整个移除，只剩 `get` / `getAll` / `restrict` / `register` / `include`（0.2.2 `lib/index.js:589`/`:579` → 0.3.0 `src/index.ts` 只剩 `:373`/`:387`）。而 `visibleNames()` 只调 `schemas()` ⇒ 0.3.0 上抛 `TypeError` ⇒ catch 返回 `undefined` ⇒ `plan()` 在 `names === undefined` 处早退 ⇒ **工具面裁剪整块失效，日志里一行痕迹都没有**。改成先 `getAll(agent)`、失败再退回 `schemas(agent)`，谁先成功用谁；两个都抛才算拿不到（拿不到就不裁，不瞎裁）。
+
+**② `restrict` 的拒绝文案 global → inherited（P0）。** 被拒的 scoped 工具名要从错误消息里抠出来，下一轮跳过 —— 原来正则只认 `unknown global tool(s)`，0.3.0 改成 `unknown inherited tool(s)`（`0.2.2 lib/index.js:466` → `0.3.0 src/index.ts:293`）。正则不命中 ⇒ 走 `listed === null` 分支 ⇒ 每轮整批不裁剪。现在两侧措辞都认，且允许混搭（`unknown inherited tools ... known global tools`）。
+
+**③ `WebRoute.auth` 默认 `'required'`（P1）。** 0.3.0 的 `WebRoute` 多了 `auth?: WebAuthenticationRule`，缺省解析成 `'required'`（`dsh-host-webserver/src/index.ts:781`）；`'required'` 且没有 Peer 时直接 503 `authentication unavailable`。本面板是回环控制口，本来就自己用 `guard()` 校验 loopback + Host + Origin，不依赖宿主的 Peer 体系 —— 不显式声明就整片 503。15 条路由统一加 `auth: 'anonymous'`。0.2.2 的 `WebRoute` 没有这个字段，`register` 只读 `kind`/`path`/`handler`，多一个键是纯冗余。
+
+**④ `sessionProjections.stateOf()` 被标 deprecated（P1）。** 0.3.0 上首次读每个 key 都会 `logger.warn` 一句；而 `providerOf()` 每轮装配都调一次 ⇒ 日志被这句刷满。正规读法是 `agent.model.current()`（`dsh-agent/lib/types/model-selection.js:81`，两版同形，内部就是 `pending ?? lastUsed`，没记录则退回 `options.provider/model` —— 和原来手算的完全是同一件事）。改成先走 `agent.model.current()`，投影那条留着兜底更老/更简的 agent 实现。
+
+**⑤ client 条目表：判据写的属性在两版里都不存在（P2）。** `reviveClientHalf()` 原来判 `pkgMeta instanceof Map` —— 0.2.2 与 0.3.0 的 `grep -c pkgMeta` 都是 **0**，这条分支从没进过，等于「面板没编进条目表时自动补一次」这个能力一直是死的。改用公开的 `graph()`（0.2.2 `lib/index.js:636` / 0.3.0 `src/index.ts:745`，两版同形）+ `dirty`(Set)/`flush`：先查条目表，不在表里且能触发重扫才触发，不能就只报状态。`composed` 作为更早构建的兜底。
+
+### 与 0.3.0 无关，但同样是「静默做错」（两处）
+
+**⑥ dsh-purge 的 guard symbol 认错了（P0，现役 0.2.2 上就在错）。** 接管 `prompt.assemble` 时要转发 dsh-purge 的 guard slot，它 400 ms 心跳读到 slot 还在就只刷新自己的 `slot.rewrite`，不会重装访问器覆盖我们。原来只转发 `Symbol.for('dsh-purge.assembleGuard')`，而本机 `dsh-purge-safe` 2.0.5 认的是 `dsh-purge-safe.assembleGuard` ⇒ 它找不到 slot、判定「还没装」、重新 `defineProperty`，把本插件压到内层，于是 25K 原文又被它自己那层前置回来 —— **注入一个字都没裁（探针实测 15000/15000）**，而自检里「assemble 接管 ✓」照样绿。改成转发**一组** symbol（`ASSEMBLE_GUARDS`），两个都转。
+
+**⑦ `credentials.describe()` 在 0.2.2 上不存在（P2）。** 0.3.0 有 `resolve` + `describe` + `describeRecord` + `listRecords`（`src/index.ts:218`/`:226`/`:258`/`:268`），0.2.2 只有 `resolve`。`credentialStates()` 调 `describe()` 会拿到 `undefined` ⇒ 一律判「未配置」。已用 `?.` + 环境变量兜底，两版都不会崩，也不会误报「没配 key」。
+
+### 兼容性结论
+
+`engines.dsh` **不用改**，仍是 `>=0.1.7-rc.1`。宿主的兼容检查是 `semver.satisfies(v, range, { includePrerelease: true })`（0.3.0 `dsh-app-boot/src/plugin-compatibility.ts:51-52`，0.2.2 `lib/index.js:1100` 同一行逻辑），所以 `0.2.2-rc.5` / `0.3.0-rc.2` / `0.3.0-alpha.1` 全部落在范围内 —— 不用为了 prerelease 放宽区间。
+
+真栈验证（不是推演）：
+
+- **0.3.0-rc.2 全栈探针**（`Context` + `SessionDataService` + `SystemPrompt` + `ToolsService` + `NativeToolRegistry` + 真 agent scope）：装配 4589 → 2213 字符，`web-surface` 被丢、注入段就位、scoped 工具被剔出 allow 后 restrict 正常装上。
+- **0.3.0 真 webServer**：15/15 路由 `register` 成功，真发 `POST /api/dsh-local-trim/status` 回 **200**（未加 `auth: 'anonymous'` 时是 503）。
+- **0.2.2 现役宿主**：`npm run verify` 全绿，面板与桥接照常，日志里「控制面板 UI 已进入 client 条目表」正常打印。
+
+### 测试
+
+新增 `test/compat.mjs`（6 组，已进 `test:unit` 与 `check`）：0.3.0 形状（只有 `getAll`）、0.2.2 形状（只有 `schemas`）、两种措辞各自独立成立、`agent.model.current()` 路径不读投影、缺 `model` 时退回投影、两个读法都没有时不瞎裁。判据一律是**「restrict 真的被调到了」**而不是「没抛错」—— 这条差别正是 ① ② 能活到线上的原因。
+
+另外三套加了断言：`selfcheck.mjs` 钉 purge 双 symbol 转发（只转一个时该用例红）、`client-host.mjs` 桩改成 `graph()`+`dirty`+`flush` 并补「只有私有 `composed`、没有 `graph()`」场景、`bridge.mjs` 钉每条路由都声明 `auth: 'anonymous'`。
+
 ## [0.5.8] - 2026-11-26
 
 一句话：**0.5.7 发布之后又做了两轮独立审查，补掉 18 处接缝（其中 1 处 P0 换了个壳复活、1 处只在别人的机器上才踩到），README 与 package.json 重写成「能一眼看懂这是干什么的」。**

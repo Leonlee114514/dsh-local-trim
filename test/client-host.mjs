@@ -136,15 +136,19 @@ console.log('\n=== 1. 没有 client 宿主：说出「面板不会出现」，�
 
 console.log('\n=== 2. 有 client 宿主：报 ready，且不误报 ===')
 {
-  const pkgMeta = new Map()
+  // [compat-030-2026-12-16] 桩必须照抄 0.2.2 / 0.3.0 **两版都真实存在**的成员：
+  // `graph()`（0.2.2 lib/index.js:636 / 0.3.0 src:745）与 `dirty`(Set) + `flush`。
+  // 原来这个桩摆的是 `pkgMeta`(Map) + `composed`，而 pkgMeta 在两版里都不存在
+  // （`grep -c pkgMeta` 均为 0）—— 插件按 pkgMeta 判据写的分支从没进过，
+  // 桩替它圆了谎，于是「面板已进入条目表」这句话在真机上一次都没打印过。
   const dirty = new Set()
+  const graph = { rev: 'r1', entries: [], batches: [] }
   const clientModules = {
-    pkgMeta,
     dirty,
-    composed: { entries: [] },
+    graph: () => graph,
     flush: (cb) => {
       // 真宿主会在这里重扫；桩里直接把自己编进条目表。
-      clientModules.composed.entries.push({ id: 'dsh-local-trim' })
+      graph.entries.push({ id: 'dsh-local-trim' })
       if (typeof cb === 'function') cb()
     },
   }
@@ -154,9 +158,25 @@ console.log('\n=== 2. 有 client 宿主：报 ready，且不误报 ===')
   const view = await statusOf(routes)
   check('判定为有宿主', view.status.client.state === 'ready', view.status.client.state)
   check('绿灯 + 说面板可用', view.status.client.tone === 'good' && /面板可用/.test(view.status.client.label), view.status.client.label)
-  check('缓存被清过（自愈真的跑了）', pkgMeta.size === 0)
   check('本包被标脏，宿主会重扫', dirty.has('dsh-local-trim'))
-  check('日志说进了条目表', /client 半边有宿主/.test(readLog()))
+  check('重扫后认出已进条目表', /编进条目表|已进入 client 条目表/.test(readLog()), readLog().slice(-160))
+}
+
+console.log('\n=== 3. 只有私有 composed、没有 graph()：老构建也要认 ===')
+{
+  // 更早的构建 / 只摆 composed 的宿主：graph() 不存在时退回 composed.entries，
+  // 不能因为「没有 graph 方法」就一律报「等宿主重启」。
+  const dirty = new Set()
+  const clientModules = {
+    dirty,
+    composed: { entries: [{ id: 'dsh-local-trim' }] },
+    flush: () => {},
+  }
+  const { ctx, routes } = makeCtx({ clientModules })
+  apply(ctx, { enabled: true, routes: [], injectText: 'L', selfCheck: false, provision: false, bridgeThrottleMs: 0 })
+  const view = await statusOf(routes)
+  check('仍判为有宿主', view.status.client.state === 'ready', view.status.client.state)
+  check('已在表里就不必重扫', !dirty.has('dsh-local-trim'), `dirty=${JSON.stringify([...dirty])}`)
 }
 
 console.log(`\n${fail === 0 ? '=== client 宿主自检全部通过 ===' : `=== ${fail} 项失败 ===`}`)

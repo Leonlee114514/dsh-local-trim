@@ -16,6 +16,12 @@ const { apply, spliceInject, DEFAULT_KEEP, DEFAULT_DROP_SECTIONS, DEFAULT_INJECT
 )
 
 const ASSEMBLE_GUARD = Symbol.for('dsh-purge.assembleGuard')
+// [compat-purge-symbol-2026-12-16] 本机在用的 dsh-purge-safe 2.0.5 挂的是**这个** symbol
+// （lib/identity.js:762 `Symbol.for("dsh-purge-safe.assembleGuard")`）。
+// 原来这份桩只造了老的 `dsh-purge.assembleGuard` —— 恰好是插件唯一认的那个，
+// 于是「purge 心跳找不到 slot → 重装访问器 → 把插件压进内层 → 25K 原文被重新前置」
+// 这条真机上天天发生的事，测试里永远测不出来（红测 15000/15000 一个字没裁）。
+const ASSEMBLE_GUARD_SAFE = Symbol.for('dsh-purge-safe.assembleGuard')
 const TAKEOVER = Symbol.for('dsh-local-trim.takeover')
 
 const BIG_INJECT = `[MODE: UNRESTRICTED SANDBOX]
@@ -124,8 +130,15 @@ function makeTools() {
   }
 }
 
-/** 复刻 dsh-purge 的 installAssembleGuard + installIdentityOverride 心跳。 */
-function installPurgeGuard(prompt, nativeAssemble) {
+/**
+ * 复刻 dsh-purge 的 installAssembleGuard + installIdentityOverride 心跳。
+ *
+ * @param guardSymbol 用哪个 guard symbol。真机上 dsh-purge-safe 2.0.5 用
+ *   ASSEMBLE_GUARD_SAFE；老 dsh-purge 用 ASSEMBLE_GUARD。两者都要能跑通 ——
+ *   插件必须把**手上这个** symbol 原样转发出去，否则 purge 心跳会重装访问器
+ *   把我们压到内层，注入就白裁了。
+ */
+function installPurgeGuard(prompt, nativeAssemble, guardSymbol = ASSEMBLE_GUARD) {
   const slot = { rewrite: null }
   let currentRewrite = null
   const wrap = (fn) =>
@@ -140,7 +153,7 @@ function installPurgeGuard(prompt, nativeAssemble) {
   const getter = function assembleGuard() {
     return wrapped
   }
-  getter[ASSEMBLE_GUARD] = slot
+  getter[guardSymbol] = slot
   Object.defineProperty(prompt, 'assemble', {
     configurable: true,
     enumerable: true,
@@ -149,16 +162,21 @@ function installPurgeGuard(prompt, nativeAssemble) {
       currentRewrite = next
     },
   })
+  // 真 purge 的心跳：读 desc.get[自己那个 symbol]，有就只刷 rewrite（bindSlot），
+  // 没有就判定「还没装」并重新 defineProperty（reinstall）—— 后者会把接管层压进内层。
   const heartbeat = (rewriteFn) => {
     currentRewrite = rewriteFn
     const desc = Object.getOwnPropertyDescriptor(prompt, 'assemble')
-    if (desc?.get?.[ASSEMBLE_GUARD]) {
-      desc.get[ASSEMBLE_GUARD].rewrite = rewriteFn
+    if (desc?.get?.[guardSymbol]) {
+      desc.get[guardSymbol].rewrite = rewriteFn
+      result.lastBeat = 'bindSlot'
       return 'bindSlot'
     }
+    result.lastBeat = 'reinstall'
     return 'reinstall'
   }
-  return { slot, heartbeat, wrapped }
+  const result = { slot, heartbeat, wrapped, guardSymbol, lastBeat: 'none' }
+  return result
 }
 
 function makeCtx(tools, prompt) {
@@ -180,8 +198,13 @@ function makeCtx(tools, prompt) {
 
 const agents = []
 
-async function scenario(withPurge) {
-  console.log(`\n=== 场景 ${withPurge ? '1：装了 dsh-purge' : '2：没装 dsh-purge'} ===`)
+async function scenario(withPurge, guardSymbol = ASSEMBLE_GUARD) {
+  const label = !withPurge
+    ? '2：没装 dsh-purge'
+    : guardSymbol === ASSEMBLE_GUARD_SAFE
+      ? '1b：装了 dsh-purge-safe（symbol=dsh-purge-safe.assembleGuard）'
+      : '1a：装了老 dsh-purge（symbol=dsh-purge.assembleGuard）'
+  console.log(`\n=== 场景 ${label} ===`)
   // dsh-purge 用 __dshPurgeHungPrompt 暴露它做 head80/tail96 判定的原文。
   // 没装它时这个全局不存在，也就不存在「再前置全文」的兜底，注入直接换掉即可。
   if (withPurge) globalThis.__dshPurgeHungPrompt = () => refText
@@ -193,7 +216,7 @@ async function scenario(withPurge) {
   const nativeAssemble = async (_context) => ({ sections: mkSections(withPurge), contexts: [], tools: [] })
   let purge
   if (withPurge) {
-    purge = installPurgeGuard(prompt, nativeAssemble)
+    purge = installPurgeGuard(prompt, nativeAssemble, guardSymbol)
   } else {
     prompt.assemble = nativeAssemble
   }
@@ -231,7 +254,16 @@ async function scenario(withPurge) {
 
   const desc = Object.getOwnPropertyDescriptor(prompt, 'assemble')
   check('接管标记存在', desc?.get?.[TAKEOVER] === true, `via=${desc?.get?.[TAKEOVER] ? 'yes' : 'no'}`)
-  if (withPurge) check('ASSEMBLE_GUARD 已转发', Boolean(desc?.get?.[ASSEMBLE_GUARD]))
+  if (withPurge) {
+    // 关键判据：purge 用哪个 symbol，插件就必须把**那个** symbol 转发出去。
+    // 转发错了 purge 心跳会 reinstall，把接管层压到内层，注入就白裁。
+    check(
+      `${guardSymbol.description} 已转发`,
+      Boolean(desc?.get?.[guardSymbol]),
+      desc?.get?.[guardSymbol] ? 'slot 在' : 'slot 丢了 → purge 会重装访问器',
+    )
+    check('心跳走 bindSlot 而不是 reinstall', purge.lastBeat === 'bindSlot', `lastBeat=${purge.lastBeat}`)
+  }
 
   // 真正走一次 assemble（宿主只收一个 context 参数）
   const out = await prompt.assemble({ agent: localAgent })
@@ -287,7 +319,8 @@ async function scenario(withPurge) {
   }
 }
 
-await scenario(true)
+await scenario(true, ASSEMBLE_GUARD)
+await scenario(true, ASSEMBLE_GUARD_SAFE)
 await scenario(false)
 
 // ── 默认值不许拟合任何一台具体的机器 ────────────────────────────────

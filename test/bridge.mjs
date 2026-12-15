@@ -91,6 +91,9 @@ console.log('\n=== 1. 路由表 ===')
   check('前缀统一', routes.every((item) => item.path.startsWith(BRIDGE_PREFIX + '/')))
   const names = ['describe', 'save', 'probe', 'log', 'status', 'check', 'import', 'test', 'launch', 'stop', 'models', 'adopt', 'delete', 'align', 'reconcile']
   check('名字一个不缺', names.every((name) => routes.some((item) => item.path === BRIDGE_PREFIX + '/' + name)), names.filter((name) => !routes.some((item) => item.path === BRIDGE_PREFIX + '/' + name)).join(','))
+  // [compat-webauth-2026-12-16] 0.3.0 的 WebRoute.auth 默认 'required'，required 且无 Peer → 503。
+  // 面板走自己的 loopback/Host/Origin 校验，必须显式声明 anonymous，否则升级后整片 503。
+  check('每条路由都声明 auth=anonymous', routes.every((item) => item.auth === 'anonymous'), routes.filter((item) => item.auth !== 'anonymous').map((item) => item.path).join(','))
 }
 
 console.log('\n=== 2. 请求形态 ===')
