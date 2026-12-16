@@ -4,6 +4,91 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.6.1] - 2026-12-16
+
+一句话：**这个插件原来只有在装了 dsh-purge 的机器上才真的裁得动 —— 碰上「完整段」(`complete: true`) 时它一直在静默空转，而完整段不是 dsh-purge 的专利。这一版把它做成与 purge 无关，同时补上第二道关：真正写进会话的系统消息。**
+
+### 根因：完整段不是 purge 的私事
+
+宿主遇到带 `complete: true` 的段时，把它当成**唯一**的系统提示词：瀑布跑完之后
+`presentation.sections = [completeSection]`（0.3.0 `dsh-system-prompt/src/index.ts:806`，
+0.2.2 `lib/index.js:390` 同义），而且那份正文取的是**注册时**的定义，不是瀑布返回值。
+后果是双重的 —— 在瀑布里删掉它、或者另加一段注入，都会被宿主整块丢掉，日志里毫无痕迹。
+
+0.6.0 及之前，代码里对这件事的处置是「补一段名叫 `dsh-purge` 的段」，
+依据是「宿主在 complete 路径上只保留 `startsWith('dsh-purge')` 的段」。
+**那条只在被 dsh-purge-safe 打过补丁的宿主上成立**。原版宿主只留 complete 那一段，
+于是补出来的段被静默丢弃：探针实测 27K 正文进、27K 正文出，一个字没裁，
+而面板与自检全绿。这就是「这个项目本来就不该依赖 dsh-purge」的具体落点。
+
+触发完整段的也不止 purge：`dsh-persona` 的 `complete` 配置项（安装根
+`dsh-persona/lib/index.js:41`）、dsh-purge-safe 的 minimal 预设、以及任何第三方插件
+自己注册的 `complete: true` 段。所以判据按 `complete === true` 认，**不按段名认** ——
+段名是别家的私事。
+
+**① 完整段改「原地换正文」（P0）。** 唯一可行的位置是原地改它：名字、order、complete
+标志全部保留，宿主照旧只留它一段，但正文已经是一页纸。丢它无效（宿主重建），补段也无效
+（宿主丢弃），只剩这一条路。
+
+**② `systemUpdates` 是第二道关（P0，与 ① 同源）。** 只改 `sections` 不够。宿主写进会话的
+系统消息来自**瀑布之前**的快照（0.3.0 `dsh-system-prompt/src/index.ts:839-843`），
+所以 `out.systemUpdates(false)` 拿到的仍是 27K 原文 —— 装配返回值看着裁了，
+模型实际收到的还是原文。现在包一层 `systemUpdates`，按
+`update.message.source.sections[].contentIndex` 把那一块正文换掉（只动
+`source.kind === 'system-prompt'` 的块）。探针实测：修前 update 块 26599 字符，
+修后 15 字符且首块就是轻量正文。
+
+**③ 0.2.2 上连 `complete` 标志都拿不到（P1）。** 0.2.2 的宿主在
+`lib/index.js:392` 写的是 `completeSection = { ...assembled }` —— 只 spread 了
+name / text / interpolate，**标志丢了，对象也不是输入里那一个**。所以 0.2.2 上
+① 的判据（`section.complete === true`）永远不成立。补一条形状判据：
+这一层交出去 N 段、回来的只有 1 段，且那段的名字我们交过 ⇒ 只可能是完整段覆盖。
+两张表（`completeNames` / `sectionNames`）都按 **agent** 键 —— 装配可以并发，
+用全局变量会把 A 的完整段名喂给 B。名字过期（用户关掉 persona.complete）就删掉，
+免得下一轮拿着不存在的名字空转。
+
+**④ 同一装配里 purge 的 `:system-head` 也带同一份原文（P1）。** 完整段已经把注入换成
+轻量版了，再给 `:system-head` 写一遍等于给模型发两遍。改成**保留段壳、清空正文**
+（空正文在宿主里就是「撤回这段指令」），不重复。
+
+**⑤ schema 瘦身那句告警是假警报（P2）。** 判据原来是「开了 schemaTrim 但装配里没有
+tools」。而瀑布层的输入**永远**没有 tools（`assemble()` 最后才 `{...presentation, tools}`，
+0.3.0 `probe` 实测输入只有 sections / contexts / variables），所以这句在现役机器上
+每次启动都误报 —— `C:/Users/Lyonl/.dsh/local-llm/local-trim.log` 里
+2026-12-15T18:59 / 19:07 / 19:17 三处都是它。真正的瘦身在接管层做（那里拿得到 tools），
+所以只有**接管层没装上**时瘦身才真的失效。新判据：`!takeoverState.ok` 才说，且只说一次。
+
+**⑥ 补段不再冒用别人的段名。** `injectSectionName()` 现在恒用本插件自己的名字 ——
+装了 purge 时仍然沿用 `dsh-purge`（它按精确名工作、宿主补丁也只认这个前缀），
+没装时用自己的。原来那段「有 complete 段就必须用 PURGE_SECTION」的推理跟着 ① 一起作废。
+
+### 兼容性结论
+
+`engines.dsh` 仍是 `>=0.1.7-rc.1`。**没有新增任何 API 依赖** —— 这一版去掉的依赖比加的多
+（不再依赖 purge 的段名约定、不再依赖 `complete` 标志的存在）。
+
+真栈验证（`Context` + 真 `SystemPrompt`，两条线各跑一遍）：
+
+| 宿主 | 情形 | 修前 | 修后 |
+|---|---|---|---|
+| 0.3.0-rc.2 | 完整段 + 无 purge + 本地 | 27015 字符，`dsh-purge` 段凭空多出 | **15** 字符，只剩 `persona:complete` |
+| 0.3.0-rc.2 | 同上，看 `systemUpdates` | update 块 26599 字符 | update 块 **15** 字符 |
+| 0.3.0-rc.2 | 无完整段（普通路径） | 1843 字符 | 1843 字符（不变） |
+| 0.3.0-rc.2 | 完整段 + 云端 provider | 原样 | 原样 26599 字符，一字不动 |
+| 0.2.2-rc.5 | 完整段 + 无 purge + 本地 | 26614 字符（标志丢失，认不出来） | **15** 字符 |
+| 0.2.2-rc.5 | 完整段 + 云端 | 原样 | 原样 26599 字符 |
+
+### 测试
+
+新增 `test/complete.mjs`（4 个场景 / 17 条断言，已进 `test:unit` 与 `check`）：
+① 完整段无 purge（含 `systemUpdates` 断言）② 完整段 + purge `:system-head` 同时在场
+（轻量正文只出现一次、头 80 / 尾 96 保留）③ 云端一字不动 ④ **0.2.2 语义**（宿主丢标志
+仍能裁）+ 同机切云端不受影响。
+
+宿主替身 `makeHost(sectionList, toolList, flavour)` 的 `'v022'` 分支故意丢 `complete`
+标志 —— 这是唯一能测到 ③ 的形状。`systemUpdates` 替身必须用**瀑布之前**的快照算，
+用 transformed 算等于把第二道关偷偷放宽。
+
 ## [0.6.0] - 2026-12-16
 
 一句话：**适配 DSH 0.3.0（现为 `latest`），同时不丢 0.2.2 —— 0.3.0 改了三处 API 形状、一处错误文案、一处路由默认值，其中两处会让裁剪「整块静默失效」而不是报错。**

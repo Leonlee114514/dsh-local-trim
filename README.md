@@ -37,7 +37,7 @@ llama.cpp / Ollama / vLLM / LM Studio，本机或局域网都行。端点探测�
 
 ```bash
 dsh plugin add dsh-local-trim
-dsh plugin add dsh-local-trim@0.6.0   # 钉版本
+dsh plugin add dsh-local-trim@0.6.1   # 钉版本
 ```
 
 ### 2. 从 GitHub 装（需要机器上有 git）
@@ -314,7 +314,7 @@ plugins:
 - 关掉：`selfCheck: false`。
 - bridge 路由挂在 `/api/dsh-local-trim/{describe,save,probe,log,status,check,import,test,launch,stop,models,adopt,delete,align,reconcile}`。
 
-## 七个踩过的坑
+## 八个踩过的坑
 
 1. `tools.restrict` 只认全局工具名。传 scoped 名会让整批失败，得从错误消息里抠出被拒的名字、下一轮跳过。
 2. waterfall 的 `next()` 不收参数。裁剪要在 `await next()` 之后对返回值做。
@@ -323,6 +323,13 @@ plugins:
 5. `llm-pi-ai` 改 `defaultContextWindow` 要重启实例才生效。
 6. 热重载会留下上一实例的包装器，必须叠加而不是跳过 —— 用每次 `apply` 不同的实例 token，不能靠全局布尔。
 7. `.volatile()` 字段是活引用，必须每次现读（`resolveConfig(config)` 逐键 `.get()`）。
+8. **带 `complete: true` 的段是「唯一系统提示词」**：宿主在瀑布跑完之后
+   `presentation.sections = [completeSection]`，且正文取的是**注册时**的定义而不是瀑布返回值。
+   删它、或在旁边补一段注入，都会被宿主整块丢掉且不留日志 —— 只能在原地换它的正文。
+   而且写完 `sections` 还得改 `systemUpdates`（宿主用**瀑布之前**的快照算），否则装配看着裁了、
+   模型收到的还是原文。0.2.2 上连 `complete` 标志都会被 `{...assembled}` 丢掉，得靠
+   「交出去 N 段、回来 1 段」的形状认。触发者不止 dsh-purge：`dsh-persona` 的 `complete`
+   配置项、任何第三方插件的 `complete: true` 都走这条路 —— 所以判据按标志认，不按段名认。
 
 ## 跨平台
 
@@ -354,6 +361,8 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 ## 兼容的宿主版本
 
 `0.6.0` 起同时适配 **DSH 0.2.2 与 0.3.0**（0.3.0 现为 npm `latest`），两版共用同一份代码，靠能力探测分流，不做版本号判断。
+
+`0.6.1` 起**不依赖 dsh-purge**：带 `complete: true` 的段（`dsh-persona` 的 `complete` 配置、purge-safe 的 minimal 预设、任何第三方插件注册的完整段）一律原地换正文，装配返回值与会话里的系统消息两道关一起改。没有 purge 的机器上行为完全一致。
 
 0.3.0 改动的四处都**不会抛在显眼的地方**，所以这里列清楚它们各自会让什么静默失效：
 
