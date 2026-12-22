@@ -114,7 +114,7 @@ grep -c 'Mindmap editing' "$f"   # 期望 0
 | `{ endpoints: [...], provider, overwrite }` | 全量控制 |
 
 - 已有可用的本地 provider 时完全不写入。
-- provider id 按端口推断：`local-llamacpp` / `local-ollama` / `local-vllm` / `local-lmstudio`。
+- provider id 按端口推断：`local-llamacpp` / `local-ollama` / `local-vllm` / `local-lmstudio`。导入模型同样从第一次起就用这个稳定 id（不同端点撞名才带端口），不把首个模型名写进 id；之后对齐换成别的模型，名称也不会过期。
 - 窗口从 `/v1/models` 的 `meta.n_ctx`、`meta.n_predict` 读，读不到用保守值。
 
 自动写入的 profile 里有三样东西是必须的，手写时别漏：
@@ -296,7 +296,7 @@ plugins:
 - **「N 模型」**：读后端实况，四态 —— 一致 / 后端还有没注册的 / 配置里有已消失的 / 全都不在了。
 - **对齐**：把 `models:` 改成后端真有的那份，活着条目原样保留，连不上就不写，不会对齐成 0 个。Ollama 额外读 `/api/show` 的 `capabilities`，只留能对话的模型；`nomic-embed-text` 这类向量模型不会补进来。没有能力信息时保守保留，不靠名字猜。
 - **对账**：启动时自动跑一次，只做减法，绝不补模型；后端明确标成不能对话的模型也会被摘掉。`provision.reconcile: false` 可关。
-- **归并重复项**：同一个后端被导入或按模型注册了多次（例如 `local-ollama`、`local-ollama-qwen3-5-9b`、`local-ollama-gemma4-12b`）时，状态区会出现黄色提示和「归并重复项」按钮。先预览、再确认；保留存活对话模型最多、平手时名字最通用的那条，模型取各条**声明且存活**的并集并保留原调参，忽略 embedding，其余重复 provider 逐个删除。只并同一规范化端点，不碰云端配置。
+- **归并重复项**：同一个后端被导入或按模型注册了多次（例如 `local-ollama`、`local-ollama-qwen3-5-9b`、`local-ollama-gemma4-12b`）时，状态区会出现黄色提示和「归并重复项」按钮。先预览、再确认；存活对话模型最多的那条 profile 与调参优先（平手取通用名），模型取各条**声明且存活**的并集，忽略 embedding。归并结果固定写回通用后端 id，旧 slug id 一律删除；自动生成的旧显示名一并纠正，自定义显示名保留。只并同一规范化端点，不碰云端配置。
 
 ### 面板的三个常见问题
 

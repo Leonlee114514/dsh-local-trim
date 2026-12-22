@@ -324,10 +324,11 @@ console.log('\n=== 5. import：探测 → 写 settings → 试跑 ===')
   const before = updates.length
   const { body } = await callRoute('import', { endpoint: 'http://127.0.0.1:8090', model: 'qwen3-4b' })
   check('整体 ok', body.ok === true, JSON.stringify(body.error ?? ''))
-  check('自动生成 provider id', body.provider === 'local-llamacpp-qwen3-4b', `provider=${body.provider}`)
+  check('自动生成 provider id：按后端，不按模型名', body.provider === 'local-llamacpp', `provider=${body.provider}`)
   check('模型被选中', body.model === 'qwen3-4b')
   check('写进了 llm-pi-ai', updates.length === before + 1 && updates.at(-1).ns === 'llm-pi-ai', JSON.stringify(updates.at(-1)?.ns))
-  const written = updates.at(-1).patch.providers['local-llamacpp-qwen3-4b']
+  const written = updates.at(-1).patch.providers['local-llamacpp']
+  check('默认显示名只含后端与稳定 id', written.displayName === 'llama.cpp · local-llamacpp', String(written.displayName))
   check('profile 带 baseURL', written.baseURL === 'http://127.0.0.1:8090/v1', written.baseURL)
   check('profile 默认关思考模式', written.compat?.chatTemplateKwargs?.enable_thinking === false)
   check('profile 带 thinkingFormat', written.compat?.thinkingFormat === 'chat-template')
@@ -403,9 +404,9 @@ console.log('\n=== 8b. import：同一后端复用已有 provider，不再长出
 
 console.log('\n=== 9. test：对已注册 provider 试跑 ===')
 {
-  const { body } = await callRoute('test', { provider: 'local-llamacpp-qwen3-4b' })
+  const { body } = await callRoute('test', { provider: 'local-llamacpp' })
   check('ok=true', body.ok === true, JSON.stringify(body.error ?? ''))
-  check('回带 provider / model', body.provider === 'local-llamacpp-qwen3-4b' && body.model === 'qwen3-4b')
+  check('回带 provider / model', body.provider === 'local-llamacpp' && body.model === 'qwen3-4b')
   check('回带 smoke 明细', body.smoke?.ok === true && body.smoke?.text === '好')
 }
 
@@ -942,6 +943,49 @@ console.log('\n=== 23. 能力过滤 + 归并：同后端三条重复 provider �
     Object.assign(cur(), snapshot)
     OLLAMA_MODELS.data = OLLAMA_MODELS.data.filter((item) => item.id === OLLAMA_TAG)
     for (const key of ['nomic-embed-text:latest', 'gemma4:12b']) delete OLLAMA_CAPS[key]
+  }
+}
+
+console.log('\n=== 24. 归并：旧 slug 条目胜出时仍迁到通用 id，自动名跟着改 ===')
+{
+  const cur = () => settingsState['llm-pi-ai'].value.providers
+  const snapshot = structuredClone(cur())
+  for (const [id, profile] of Object.entries(cur())) {
+    if (String(profile?.baseURL ?? '').includes('127.0.0.1:11434')) delete cur()[id]
+  }
+  OLLAMA_MODELS.data.push({ id: 'gemma4:12b' })
+  OLLAMA_CAPS['gemma4:12b'] = ['completion', 'tools']
+  try {
+    cur()['local-ollama'] = {
+      displayName: 'Ollama · local-ollama',
+      baseURL: 'http://127.0.0.1:11434/v1',
+      defaultContextWindow: 32768,
+      models: [{ id: 'gemma4:12b', contextWindow: 22222, maxTokens: 444 }],
+    }
+    cur()['local-ollama-qwen3-5-9b'] = {
+      displayName: 'Ollama · local-ollama-qwen3-5-9b',
+      baseURL: 'http://127.0.0.1:11434/v1',
+      defaultContextWindow: 32768,
+      compat: { thinkingFormat: 'chat-template' },
+      models: [
+        { id: OLLAMA_TAG, contextWindow: 11111, maxTokens: 555 },
+        { id: 'gemma4:12b', contextWindow: 22222, maxTokens: 444 },
+      ],
+    }
+    const before = mutations.length
+    const res = await callRoute('consolidate', { provider: 'local-ollama', apply: true })
+    const action = res.body.actions?.[0] ?? {}
+    check('归并成功且目标是通用 id', res.body.ok === true && res.body.changed === true && action.keep === 'local-ollama', JSON.stringify(res.body))
+    check('旧 slug winner 的调参写入通用键', cur()['local-ollama'].models.find((m) => m.id === OLLAMA_TAG)?.contextWindow === 11111 && cur()['local-ollama'].models.find((m) => m.id === 'gemma4:12b')?.maxTokens === 444, JSON.stringify(cur()['local-ollama']?.models))
+    check('兼容设置随 winner profile 保留', cur()['local-ollama'].compat?.thinkingFormat === 'chat-template')
+    check('自动生成的旧显示名被纠正', cur()['local-ollama'].displayName === 'Ollama · local-ollama', String(cur()['local-ollama'].displayName))
+    check('旧 slug 键已删除，只留通用键', cur()['local-ollama-qwen3-5-9b'] === undefined && action.remove?.includes('local-ollama-qwen3-5-9b'), JSON.stringify(action.remove))
+    check('删除旧键走 mutate unset', mutations.slice(before).some((m) => m.ops?.some((op) => op.op === 'unset' && op.path?.join('/') === 'providers/local-ollama-qwen3-5-9b')))
+  } finally {
+    for (const id of ['local-ollama', 'local-ollama-qwen3-5-9b']) delete cur()[id]
+    Object.assign(cur(), snapshot)
+    OLLAMA_MODELS.data = OLLAMA_MODELS.data.filter((item) => item.id === OLLAMA_TAG)
+    delete OLLAMA_CAPS['gemma4:12b']
   }
 }
 

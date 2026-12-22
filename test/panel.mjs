@@ -21,6 +21,7 @@ import {
 } from '../lib/status.js'
 
 import {
+  allocateProviderId,
   appendModelToProfile,
   backendFor,
   buildImportProfile,
@@ -626,20 +627,29 @@ await ok('显式 provider id 被接受', () => {
   assert.equal(result.provider, 'my-local.qwen')
 })
 
-await ok('按端口猜后端名', () => {
-  assert.equal(defaultProviderId('http://127.0.0.1:8090/v1', 'Qwen3 4B'), 'local-llamacpp-qwen3-4b')
-  assert.equal(defaultProviderId('http://127.0.0.1:11434/v1', 'qwen2.5:7b'), 'local-ollama-qwen2-5-7b')
-  assert.equal(defaultProviderId('http://127.0.0.1:8000/v1', 'meta-llama/Llama-3-8B'), 'local-vllm-meta-llama-llama-3-8b')
-  assert.equal(defaultProviderId('http://127.0.0.1:1234/v1', 'gemma-3-4b'), 'local-lmstudio-gemma-3-4b')
-})
-
-await ok('端口认不出时不留双连字符（旧版会拼出 local--model）', () => {
-  // backendByName 认不出来时返回的是空串而不是 undefined，原来那句
-  // `?? 'local'` 兜不住空串，于是生成 `local--qwen3-4b`。
-  // PROVIDER_ID_RE 恰好放行双连字符，所以这个 bug 一直没炸，只是 id 难看又难认。
-  assert.equal(defaultProviderId('http://127.0.0.1:9999/v1', 'qwen3-4b'), 'local-qwen3-4b')
+await ok('provider id 标识后端，不绑定首次导入的模型', () => {
+  // 旧名字是 local-<后端>-<模型 slug>。同一 provider 后来对齐成别的模型，
+  // id / displayName 还写着 qwen3，面板看起来像模型还在。id 必须从第一次起就稳定。
+  assert.equal(defaultProviderId('http://127.0.0.1:8090/v1', 'Qwen3 4B'), 'local-llamacpp')
+  assert.equal(defaultProviderId('http://127.0.0.1:11434/v1', 'qwen2.5:7b'), 'local-ollama')
+  assert.equal(defaultProviderId('http://127.0.0.1:8000/v1', 'meta-llama/Llama-3-8B'), 'local-vllm')
+  assert.equal(defaultProviderId('http://127.0.0.1:1234/v1', 'gemma-3-4b'), 'local-lmstudio')
+  // 换一个模型，同一条后端拿到的还是同一个 id。
+  assert.equal(defaultProviderId('http://127.0.0.1:11434/v1', 'later-replaced:70b'), 'local-ollama')
   assert.equal(backendFor('http://127.0.0.1:9999', 'qwen3-4b'), 'local')
   assert.equal(backendFor('http://127.0.0.1:9999', ''), 'local')
+})
+
+await ok('自动 id 只在整个通用名已被别的端点占用时加稳定后缀', () => {
+  const other = [{ id: 'local-llamacpp', profile: { baseURL: 'http://127.0.0.1:8090/v1' } }]
+  // 同一个端点仍认通用名；另一个 llama.cpp 用端口区分，不按模型区分。
+  assert.equal(allocateProviderId(other, 'http://localhost:8090/v1'), 'local-llamacpp')
+  assert.equal(allocateProviderId(other, 'http://127.0.0.1:8091'), 'local-llamacpp-8091')
+  assert.equal(allocateProviderId(other, 'http://127.0.0.1:8091', 'qwen-a'), 'local-llamacpp-8091')
+  assert.equal(allocateProviderId(other, 'http://127.0.0.1:8091', 'qwen-b'), 'local-llamacpp-8091')
+  // 同端口但不是同一主机：不能复用，也不能撞已有 id。
+  const two = [...other, { id: 'local-llamacpp-8091', profile: { baseURL: 'http://127.0.0.1:8091/v1' } }]
+  assert.equal(allocateProviderId(two, 'http://192.168.1.9:8091'), 'local-llamacpp-8091-2')
 })
 
 await ok('sanitizeProviderId 只收规整后合法的 id', () => {
@@ -1210,6 +1220,43 @@ await ok('归并：同一个后端的重复 provider 收敛，模型取并集、
   assert.deepEqual(plan.removedModels.sort(), ['nomic-embed-text:latest', 'old:1'])
   assert.equal(plan.keepProfile.baseURL, generic.profile.baseURL)
   assert.equal(plan.keepProfile.defaultContextWindow, 32768)
+})
+
+await ok('归并：旧模型名作 id 的那条即使调参最多，也归到通用 id 并刷新自动显示名', () => {
+  const generic = {
+    id: 'local-ollama',
+    profile: { baseURL: 'http://127.0.0.1:11434/v1', displayName: 'Ollama · local-ollama', models: [{ id: 'gemma4:12b', maxTokens: 1000 }] },
+  }
+  const legacy = {
+    id: 'local-ollama-qwen3-5-9b',
+    profile: {
+      baseURL: 'http://127.0.0.1:11434/v1',
+      displayName: 'Ollama · local-ollama-qwen3-5-9b',
+      models: [{ id: 'qwen4:35b-a3b-iq2m', contextWindow: 65536 }, { id: 'gemma4:12b', contextWindow: 40960 }],
+    },
+  }
+  const plan = planConsolidate({ providers: [generic, legacy], live: liveCaps })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.keep, 'local-ollama')
+  assert.deepEqual(plan.remove, ['local-ollama-qwen3-5-9b'])
+  assert.equal(plan.keepProfile.displayName, 'Ollama · local-ollama')
+  assert.equal(plan.keepProfile.models.find((m) => m.id === 'qwen4:35b-a3b-iq2m').contextWindow, 65536)
+  assert.equal(plan.changed, true)
+  // 用户自己起的显示名不覆盖。
+  const custom = { ...legacy, profile: { ...legacy.profile, displayName: '我的 Ollama' } }
+  assert.equal(planConsolidate({ providers: [generic, custom], live: liveCaps }).keepProfile.displayName, '我的 Ollama')
+  // 只有旧 slug 一条时，归并目标也应是新建的通用键，旧键列入删除。
+  const solo = planConsolidate({ providers: [legacy], live: liveCaps })
+  assert.equal(solo.ok, true)
+  assert.equal(solo.keep, 'local-ollama')
+  assert.deepEqual(solo.remove, ['local-ollama-qwen3-5-9b'])
+  assert.equal(solo.keepChanged, true)
+  // 通用名被另一个端点占用时迁移目标要避让，不能覆盖别的服务。
+  const elsewhere = { id: 'local-ollama', profile: { baseURL: 'http://127.0.0.1:11435/v1', models: [{ id: 'other-model' }] } }
+  const displaced = planConsolidate({ providers: [legacy], live: liveCaps, reserved: [legacy, elsewhere] })
+  assert.equal(displaced.keep, 'local-ollama-11434')
+  assert.deepEqual(displaced.remove, ['local-ollama-qwen3-5-9b'])
+  assert.equal(displaced.keepProfile.models.find((m) => m.id === 'qwen4:35b-a3b-iq2m').contextWindow, 65536)
 })
 
 await ok('归并：两条都只有 embedding 时拒绝，不写出空 provider', () => {
