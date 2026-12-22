@@ -4,7 +4,7 @@
  * 挂在插件详情页的 `plugins.detail.section` 槽位上：在 DSH Web 的
  * 「插件」列表里点开 dsh-local-trim，详情页底部就是这块面板。
  *
- * 浏览器里拿不到 cordis 服务，所有读写都走宿主侧注册的 HTTP bridge（15 条，全部 POST）：
+ * 浏览器里拿不到 cordis 服务，所有读写都走宿主侧注册的 HTTP bridge（16 条，全部 POST）：
  *   status   接管状态 + 裁剪收益 + provider 表 + 本插件起过的后端（主视图）
  *   check    给 provider 点灯（GET /v1/models），顺带把后端此刻真的有的模型 id 带回来
  *   probe    批量探测默认端口
@@ -12,6 +12,7 @@
  *   test     对已注册 provider 发一次最小真实请求
  *   align    把一条 provider 的 models 对齐到后端此刻真的有的那份
  *   reconcile 对账：后端已经没有的模型摘掉，全没了就删这条 provider（只做减法）
+ *   consolidate 归并：同一个后端的多条 provider 合成一条，去重并清掉不支持对话的模型
  *   save     写回高级配置
  *   describe 老宿主的兼容读取（没有 status 时降级用）
  *   log      读日志尾部
@@ -61,6 +62,7 @@ const PANEL_MODULE = {
       'delete',
       'align',
       'reconcile',
+      'consolidate',
       'save',
     ])
     const HEAVY_TIMEOUT_MS = 10 * 60 * 1000
@@ -130,7 +132,7 @@ const PANEL_MODULE = {
       if (text === 'probe') return ['endpoint']
       if (text === 'scan') return ['disk']
       if (text === 'check') return ['status']
-      if (text === 'load' || text === 'save' || text === 'import' || text === 'reconcile') return ['config']
+      if (text === 'load' || text === 'save' || text === 'import' || text === 'reconcile' || text === 'consolidate') return ['config']
       // 看日志是纯读，不占任何资源：别的动作在跑时也该让人看日志。
       if (text === 'log') return []
       if (text.startsWith('delete:')) return ['config']
@@ -544,7 +546,7 @@ const PANEL_MODULE = {
     }
 
     // ── provider 表 ───────────────────────────────────────────────────────
-    function ProviderList({ rows, counts, busy, blocked, onTest, onCheck, onLaunch, onStop, onDelete, onAlign, onReconcile, launchedPorts, reconcileConfirm }) {
+    function ProviderList({ rows, counts, busy, blocked, onTest, onCheck, onLaunch, onStop, onDelete, onAlign, onReconcile, launchedPorts, reconcileConfirm, duplicates, onConsolidate, consolidateConfirm }) {
       const list = Array.isArray(rows) ? rows : []
       const mine = new Set(Array.isArray(launchedPorts) ? launchedPorts.map((item) => Number(item?.port ?? item)) : [])
       // 删配置不可撤销（虽然能重新导入），点一次只进入确认态，第二次才真删。
@@ -582,7 +584,34 @@ const PANEL_MODULE = {
                 `· ${counts.stale} 个跟后端对不上`,
               )
             : null,
+          duplicates?.groups > 0
+            ? h(
+                'span',
+                {
+                  style: { ...S.hint, color: TONE.warn },
+                  title: '同一个后端被注册成了多条 provider：' + (duplicates.items ?? []).map((item) => item.ids.join(' / ')).join('；') + '。归并后只留一条，模型取并集去重，只保留后端确认能对话的模型。',
+                },
+                `· ${duplicates.groups} 组重复（多出 ${duplicates.extra} 条）`,
+              )
+            : null,
           h('span', { style: S.grow }),
+          duplicates?.groups > 0
+            ? h(
+                'button',
+                {
+                  style: {
+                    ...S.small,
+                    ...(consolidateConfirm === true ? { color: TONE.warn, fontWeight: 600 } : {}),
+                  },
+                  disabled: blocked('consolidate'),
+                  title: consolidateConfirm === true
+                    ? '上一步只预览了归并计划，没有写配置。点这一下才真的合并并删除重复的 provider。'
+                    : '把指向同一个后端的多条 provider 合成一条：保留模型最多（平手取通用名）的那条，其余模型取并集去重，清掉 embedding 等不能对话的模型，再删掉重复 provider。第一下只预览，确认后再点一次才写。',
+                  onClick: onConsolidate,
+                },
+                busy === 'consolidate' ? '检查归并…' : consolidateConfirm === true ? '确认归并' : '归并重复项',
+              )
+            : null,
           // 「对账」= 只做减法的维护动作：后端没有的模型从各条本地 provider 里摘掉，
           // 一条 provider 的模型全没了就连这条 provider 一起删。
           // 跟行内「对齐」的分工：对齐是「我要跟后端一样」（会补模型），对账是「把死掉的清掉」。
@@ -1186,6 +1215,7 @@ const PANEL_MODULE = {
       // 有东西要删才把动作摆出来，第二下才真写。原来一下点下去就 apply:true，
       // 而这条路径会整条删掉 provider —— 点错一次就是配置没了。
       const [reconcilePending, setReconcilePending] = React.useState(null)
+      const [consolidatePending, setConsolidatePending] = React.useState(false)
 
       const mine = subject?.kind === 'bundle' && subject?.pkg?.name === PACKAGE_NAME
 
@@ -1554,6 +1584,41 @@ const PANEL_MODULE = {
         }
       }
 
+      // 归并：同一个后端被导入/按模型注册了多次，收敛成一条。同样两段式，先预览后写。
+      const consolidate = async () => {
+        const confirm = consolidatePending === true
+        setBusy('consolidate')
+        setProviderResult(null)
+        try {
+          const result = await call('consolidate', confirm ? { apply: true } : { apply: false })
+          const actions = Array.isArray(result.actions) ? result.actions : []
+          const plans = actions.filter((item) => item.action === 'merge')
+          if (confirm) {
+            setConsolidatePending(false)
+            setProviderResult({ ok: result.ok === true, text: (result.ok === true ? '✓ ' : '✗ ') + (result.message ?? result.error ?? '') })
+            await refreshStatus()
+          } else if (result.ok === true && plans.length > 0) {
+            setConsolidatePending(true)
+            const lines = plans.map((item) =>
+              '· 保留 ' + item.keep + '（' + (item.keptModels ?? []).join(', ') + '）' +
+              ((item.ignoredModels ?? []).length > 0 ? '，忽略非对话模型 ' + item.ignoredModels.join(', ') : '') +
+              ((item.remove ?? []).length > 0 ? '，删除重复 provider ' + item.remove.join(', ') : ''))
+            setProviderResult({
+              ok: true,
+              text: '归并会这样改（还没写）：\n' + lines.join('\n') + '\n确认没问题，再点一次「确认归并」。',
+            })
+          } else {
+            setConsolidatePending(false)
+            setProviderResult({ ok: result.ok === true, text: (result.ok === true ? '✓ ' : '✗ ') + (result.message ?? result.error ?? '') })
+          }
+        } catch (error) {
+          setConsolidatePending(false)
+          setProviderResult({ ok: false, text: String(error?.message ?? error) })
+        } finally {
+          setBusy('')
+        }
+      }
+
       const test = async (row) => {
         setBusy('test:' + row.id)
         // [P1-28-2026-11-25] 同上：试跑是表里的动作，结果就地显示。
@@ -1860,6 +1925,9 @@ const PANEL_MODULE = {
           onReconcile: reconcile,
           // [P1-27-2026-11-25] 有预览待确认时按钮变「确认对账」。
           reconcileConfirm: reconcilePending !== null,
+          onConsolidate: consolidate,
+          consolidateConfirm: consolidatePending === true,
+          duplicates: status.duplicates ?? { groups: 0, extra: 0, items: [] },
           launchedPorts: status.launched ?? [],
         }),
 

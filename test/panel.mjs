@@ -29,6 +29,7 @@ import {
   parseImportInput,
   pickModel,
   planAlign,
+  planConsolidate,
   planReconcile,
   sanitizeProviderId,
   smokeTest,
@@ -863,6 +864,9 @@ await ok('新补进来的模型没有上下文信息时只写 maxTokens', () => 
   // 探测真给了就照写
   const withCtx = planAlign({ declared: [{ id: 'a' }], live: [{ id: 'a' }, { id: 'c', contextWindow: 32768 }] })
   assert.equal(withCtx.models.find((model) => model.id === 'c').contextWindow, 32768)
+  // [guessed-context] 兜底值带 guessedContext 标记：是猜的就不落盘，真值才照写。
+  const guessed = planAlign({ declared: [{ id: 'a' }], live: [{ id: 'a' }, { id: 'd', contextWindow: 32768, guessedContext: true }] })
+  assert.equal('contextWindow' in guessed.models.find((model) => model.id === 'd'), false)
 })
 
 console.log('import: 对账（planReconcile，只做减法）')
@@ -1129,6 +1133,121 @@ await ok('retryOnTimeout=false 时只试一次', async () => {
 
 await ok('缺 baseURL / 模型时提前返回', async () => {  assert.equal((await smokeTest({ fetchImpl: async () => {}, baseURL: '', model: 'm' })).ok, false)
   assert.equal((await smokeTest({ fetchImpl: async () => {}, baseURL: 'http://127.0.0.1:8090', model: '' })).ok, false)
+})
+
+
+// ── 能力过滤：embedding 不是对话模型 ───────────────────────────────────────
+
+console.log('能力过滤：对齐 / 对账 / 归并')
+
+const CAP_QWEN = ['completion', 'tools', 'thinking']
+const CAP_GEMMA = ['completion', 'vision', 'audio', 'tools', 'thinking']
+const CAP_EMBED = ['embedding']
+const liveCaps = [
+  { id: 'qwen4:35b-a3b-iq2m', capabilities: CAP_QWEN },
+  { id: 'gemma4:12b', capabilities: CAP_GEMMA },
+  { id: 'nomic-embed-text:latest', capabilities: CAP_EMBED },
+]
+
+await ok('对齐：声明里的 embedding 被摘掉，缺失的对话模型补上，活着的调参不动', () => {
+  const tuned = { id: 'qwen4:35b-a3b-iq2m', contextWindow: 77777, maxTokens: 2048 }
+  const plan = planAlign({ declared: [tuned, { id: 'nomic-embed-text:latest' }], live: liveCaps })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.changed, true)
+  assert.deepEqual(plan.ignored, ['nomic-embed-text:latest'])
+  assert.deepEqual(plan.removed, ['nomic-embed-text:latest'])
+  assert.deepEqual(plan.added, ['gemma4:12b'])
+  assert.equal(plan.models[0], tuned)
+  assert.equal(plan.models.some((model) => /nomic/.test(model.id)), false)
+})
+
+await ok('对齐：后端没有能力信息时保守地保留，不靠名字猜', () => {
+  const plan = planAlign({ declared: [{ id: 'custom-embed' }], live: [{ id: 'custom-embed' }] })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.changed, false)
+  assert.equal(plan.models[0].id, 'custom-embed')
+})
+
+await ok('对账：只摘掉后端明确标为不能对话的模型，其余原样', () => {
+  const tuned = { id: 'gemma4:12b', contextWindow: 12345 }
+  const plan = planReconcile({ declared: [{ id: 'nomic-embed-text:latest' }, tuned], live: liveCaps })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.action, 'prune')
+  assert.deepEqual(plan.removed, ['nomic-embed-text:latest'])
+  assert.deepEqual(plan.models, [tuned])
+})
+
+await ok('归并：同一个后端的重复 provider 收敛，模型取并集、清掉 embedding', () => {
+  const qwenTuned = { id: 'qwen4:35b-a3b-iq2m', contextWindow: 32768, maxTokens: 4096 }
+  const gemmaTuned = { id: 'gemma4:12b', contextWindow: 32768 }
+  const generic = {
+    id: 'local-ollama',
+    profile: {
+      baseURL: 'http://127.0.0.1:11434/v1',
+      models: [gemmaTuned, { id: 'nomic-embed-text:latest' }, qwenTuned],
+      defaultContextWindow: 32768,
+    },
+  }
+  const byModel = {
+    id: 'local-ollama-qwen3-5-9b',
+    profile: {
+      baseURL: 'http://localhost:11434/v1',
+      models: [{ id: 'qwen4:35b-a3b-iq2m', maxTokens: 1024 }, { id: 'gemma4:12b' }, { id: 'nomic-embed-text:latest' }],
+    },
+  }
+  const single = {
+    id: 'local-ollama-gemma4-12b',
+    profile: { baseURL: 'http://127.0.0.1:11434/v1', models: [{ id: 'gemma4:12b', maxTokens: 1000 }, { id: 'old:1' }] },
+  }
+  const plan = planConsolidate({ providers: [single, byModel, generic], live: liveCaps })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.changed, true)
+  assert.equal(plan.keep, 'local-ollama')
+  assert.deepEqual([...plan.remove].sort(), ['local-ollama-gemma4-12b', 'local-ollama-qwen3-5-9b'])
+  assert.deepEqual(plan.models.map((model) => model.id).sort(), ['gemma4:12b', 'qwen4:35b-a3b-iq2m'])
+  assert.equal(plan.models.find((model) => model.id === 'gemma4:12b'), gemmaTuned)
+  assert.equal(plan.models.find((model) => model.id === 'qwen4:35b-a3b-iq2m'), qwenTuned)
+  assert.deepEqual(plan.removedModels.sort(), ['nomic-embed-text:latest', 'old:1'])
+  assert.equal(plan.keepProfile.baseURL, generic.profile.baseURL)
+  assert.equal(plan.keepProfile.defaultContextWindow, 32768)
+})
+
+await ok('归并：两条都只有 embedding 时拒绝，不写出空 provider', () => {
+  const embed = [
+    { id: 'local-ollama-a', profile: { baseURL: 'http://127.0.0.1:11434/v1', models: [{ id: 'nomic-embed-text:latest' }] } },
+    { id: 'local-ollama-b', profile: { baseURL: 'http://127.0.0.1:11434/v1', models: [{ id: 'nomic-embed-text:latest' }] } },
+  ]
+  assert.equal(planConsolidate({ providers: embed, live: liveCaps }).ok, false)
+  assert.equal(planConsolidate({ providers: embed, live: undefined }).ok, false)
+})
+
+await ok('状态视图：后端标记为 embedding 的声明单列为非对话，不显示绿点已对上', () => {
+  const status = buildPanelStatus({
+    providers: [{
+      id: 'local-ollama',
+      profile: {
+        baseURL: 'http://127.0.0.1:11434/v1',
+        models: [{ id: 'qwen4:35b-a3b-iq2m' }, { id: 'nomic-embed-text:latest' }],
+      },
+    }],
+    online: {
+      'local-ollama': {
+        ok: true,
+        ms: 3,
+        models: [
+          { id: 'qwen4:35b-a3b-iq2m', capabilities: CAP_QWEN },
+          { id: 'nomic-embed-text:latest', capabilities: CAP_EMBED },
+        ],
+      },
+    },
+  })
+  const row = status.providers[0]
+  assert.deepEqual(row.missingModels, ['nomic-embed-text:latest'])
+  assert.deepEqual(row.nonChatModels, ['nomic-embed-text:latest'])
+  assert.equal(row.state.tone, 'warn')
+  assert.match(row.state.label, /不支持对话/)
+  assert.match(row.models.label, /非对话/)
+  assert.equal(status.counts.stale, 1)
 })
 
 console.log('\n' + passed + ' 项通过')

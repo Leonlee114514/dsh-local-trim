@@ -16,6 +16,7 @@ import {
   modelsFromOpenAIPayload,
   normalizeEndpoint,
   probeEndpoint,
+  probeModelCapabilities,
   probeFirstAvailable,
   registerProvider,
   unregisterProvider,
@@ -252,6 +253,30 @@ globalThis.fetch = async (url) => (String(url).includes('11434') ? jsonResponse(
 apply(ctxStub, { enabled: true, routes: [], injectText: 'L', selfCheck: false, provision: true })
 await new Promise((resolve) => setTimeout(resolve, 300))
 check('已有可用本地 provider 时不写配置', updated === 0, `updated=${updated}`)
+
+
+// ── Ollama /api/show 能力探测 ─────────────────────────────────────────────
+const showCalls = []
+const capsFetch = async (url, init) => {
+  showCalls.push({ url: String(url), method: init?.method, body: JSON.parse(init?.body ?? '{}') })
+  if (String(url) === 'http://127.0.0.1:11434/api/show' && init?.method === 'POST') {
+    const model = JSON.parse(init.body).model
+    if (model === 'qwen4:35b-a3b-iq2m') return jsonResponse({ capabilities: ['tools', 'thinking', 'completion'] })
+    if (model === 'nomic-embed-text:latest') return jsonResponse({ capabilities: ['embedding'] })
+    if (model === 'legacy:7b') return jsonResponse({})
+  }
+  return jsonResponse({}, 404)
+}
+const enriched = await probeModelCapabilities({
+  baseURL: 'http://127.0.0.1:11434/v1',
+  models: [{ id: 'qwen4:35b-a3b-iq2m', contextWindow: 32768 }, { id: 'nomic-embed-text:latest' }, { id: 'legacy:7b' }, { id: 'gone:1' }],
+  fetchImpl: capsFetch,
+  timeoutMs: 1000,
+})
+check('能力探测走 POST /api/show（去 /v1 后缀）', showCalls.length === 4 && showCalls.every((call) => call.url === 'http://127.0.0.1:11434/api/show' && call.method === 'POST'))
+check('保留原条目的 contextWindow', enriched[0].contextWindow === 32768 && enriched[0].capabilities.join(',') === 'tools,thinking,completion')
+check('embedding 标记原样带回', enriched[1].capabilities?.join(',') === 'embedding')
+check('空 capabilities / 404 不改条目，保守保留', enriched[2].capabilities === undefined && enriched[2].id === 'legacy:7b' && enriched[3].capabilities === undefined)
 
 console.log(`\n${fail === 0 ? '=== 一步到位全部通过 ===' : `=== ${fail} 项失败 ===`}`)
 process.exit(fail === 0 ? 0 : 1)

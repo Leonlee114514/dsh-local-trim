@@ -1,7 +1,7 @@
 /**
  * test/panel-host.mjs — 面板路由的宿主侧集成测试。
  *
- * 不是纯函数测试：这里真的跑 `apply(ctx)`，让插件自己把 8 条 bridge 路由注册到
+ * 不是纯函数测试：这里真的跑 `apply(ctx)`，让插件自己把 16 条 bridge 路由注册到
  * 一个假的 webServer 上，然后拿假 req/res 直接打 status / check / import / test。
  * 外部依赖全部假掉：
  *   - settings：内存里的一张 provider 表
@@ -86,6 +86,8 @@ const LIVE_PORTS = new Set(['8090', '11434'])
 // 加载的那一个，而 adopt 现在会拿这个 id 跟文件名对账（对不上就报错，不再猜一个用）。
 // 所以「8090 上跑着 local_model」这件事得能在用例里显式摆出来。
 let modelsAt8090 = MODELS
+// Ollama 的 /api/show 额外返回能力；默认只给主模型 completion+tools，新增用例再扩展。
+const OLLAMA_CAPS = { [OLLAMA_TAG]: ['completion', 'tools'] }
 const fakeFetch = async (url, init) => {
   const target = String(url)
   fetchLog.push({ url: target, method: init?.method ?? 'GET' })
@@ -111,6 +113,15 @@ const fakeFetch = async (url, init) => {
   }
   if (target.endsWith('/v1/chat/completions')) {
     return { ok: true, status: 200, text: async () => JSON.stringify(CHAT) }
+  }
+  if (target.endsWith('/api/show') && init?.method === 'POST') {
+    let model = ''
+    try {
+      model = String(JSON.parse(init.body ?? '{}').model ?? '')
+    } catch {
+      model = ''
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ capabilities: OLLAMA_CAPS[model] ?? [] }) }
   }
   return { ok: false, status: 404, text: async () => 'not found' }
 }
@@ -259,8 +270,8 @@ const callRoute = async (name, body) => {
   return { status, body: text.length > 0 ? JSON.parse(text) : undefined }
 }
 
-console.log('\n=== 1. 十五条路由都注册上了 ===')
-for (const name of ['describe', 'save', 'probe', 'log', 'status', 'check', 'import', 'test', 'launch', 'stop', 'models', 'adopt', 'delete', 'align', 'reconcile']) {
+console.log('\n=== 1. 十六条路由都注册上了 ===')
+for (const name of ['describe', 'save', 'probe', 'log', 'status', 'check', 'import', 'test', 'launch', 'stop', 'models', 'adopt', 'delete', 'align', 'reconcile', 'consolidate']) {
   check(name, routes.has('/api/dsh-local-trim/' + name))
 }
 
@@ -305,7 +316,7 @@ console.log('\n=== 4. check：强制刷新点灯 ===')
   const before = fetchLog.length
   const { body } = await callRoute('check', { force: true })
   check('返回 online 表', typeof body.online === 'object', JSON.stringify(body.online))
-  check('确实打了 /v1/models', fetchLog.length > before && fetchLog.at(-1).url.endsWith('/v1/models'))
+  check('确实打了 /v1/models', fetchLog.slice(before).some((entry) => entry.url.endsWith('/v1/models')))
 }
 
 console.log('\n=== 5. import：探测 → 写 settings → 试跑 ===')
@@ -850,5 +861,89 @@ console.log('\n=== 22. reconcile：后端没了的模型摘掉，全没了就删
   delete cur()[zombie]
   delete cur()[dry]
 }
+
+console.log('\n=== 23. 能力过滤 + 归并：同后端三条重复 provider 收敛成一条 ===')
+{
+  const cur = () => settingsState['llm-pi-ai'].value.providers
+  // 这一段只留自己的三组 fixture，避免把默认 provider 当重复项删掉；测完原样放回。
+  const snapshot = { ...cur() }
+  for (const [id, profile] of Object.entries(snapshot)) {
+    if (String(profile?.baseURL ?? '').includes('127.0.0.1:11434')) delete cur()[id]
+  }
+  OLLAMA_MODELS.data.push({ id: 'nomic-embed-text:latest' })
+  OLLAMA_CAPS['nomic-embed-text:latest'] = ['embedding']
+  OLLAMA_CAPS['gemma4:12b'] = ['completion', 'vision', 'tools']
+
+  const qwenMine = { id: OLLAMA_TAG, contextWindow: 12345, maxTokens: 777, reasoningEfforts: { off: null, low: 'low' } }
+  cur()['local-consol-qwen'] = {
+    displayName: '重复 qwen',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    models: [qwenMine, { id: 'nomic-embed-text:latest', contextWindow: 32768 }],
+  }
+  cur()['local-consol-gemma'] = {
+    displayName: '重复 gemma',
+    baseURL: 'http://localhost:11434/v1/',
+    models: [{ id: 'gemma4:12b', contextWindow: 65536 }, { id: 'qwen3:14b' }],
+  }
+  cur()['local-ollama'] = {
+    displayName: '归并赢家',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    defaultContextWindow: 32768,
+    compat: { thinkingFormat: 'chat-template' },
+    models: [
+      { id: OLLAMA_TAG, contextWindow: 32768, maxTokens: 4096 },
+      { id: 'nomic-embed-text:latest' },
+      { id: 'qwen3:14b' },
+    ],
+  }
+  try {
+    const status = await callRoute('status', { force: true })
+    const rows = status.body.status.providers
+    const qwenRow = rows.find((row) => row.id === 'local-consol-qwen')
+    check('status 带出 embedding 声明为非对话', JSON.stringify(qwenRow.missingModels) === JSON.stringify(['nomic-embed-text:latest']) && JSON.stringify(qwenRow.nonChatModels) === JSON.stringify(['nomic-embed-text:latest']), JSON.stringify(qwenRow.missingModels))
+    check('status 文案标出不支持对话', /不支持对话/.test(qwenRow.state.label) && /非对话/.test(qwenRow.models.label), qwenRow.state.label + ' / ' + qwenRow.models.label)
+    check('status 汇总重复组', status.body.status.duplicates?.groups === 1 && status.body.status.duplicates?.providers === 3 && status.body.status.duplicates?.extra === 2, JSON.stringify(status.body.status.duplicates))
+
+    const aligned = await callRoute('align', { provider: 'local-consol-qwen' })
+    check('对齐：成功且报告忽略 embedding', aligned.body.ok === true && JSON.stringify(aligned.body.ignored) === JSON.stringify(['nomic-embed-text:latest']), JSON.stringify(aligned.body))
+    const afterAlign = cur()['local-consol-qwen'].models
+    check('对齐：只留 qwen，调参原样', afterAlign.length === 1 && JSON.stringify(afterAlign[0]) === JSON.stringify(qwenMine), JSON.stringify(afterAlign))
+
+    const reconcileTarget = cur()['local-consol-qwen']
+    reconcileTarget.models.push({ id: 'nomic-embed-text:latest' })
+    const reconciled = await callRoute('reconcile', { provider: 'local-consol-qwen', apply: true })
+    check('对账：明确标为 embedding 的模型被摘掉', reconciled.body.ok === true && reconciled.body.changed === true && JSON.stringify(reconciled.body.actions[0].removed) === JSON.stringify(['nomic-embed-text:latest']), JSON.stringify(reconciled.body))
+    check('对账：活着的 qwen 调参不动', cur()['local-consol-qwen'].models.length === 1 && JSON.stringify(cur()['local-consol-qwen'].models[0]) === JSON.stringify(qwenMine))
+
+    // 归并阶段后端又多了一个 gemma；对齐/对账阶段先不让它出现，否则 qwen 那条会被补上 gemma，
+    // 归并时 gemma 的调参就会来自它而不是从 local-consol-gemma 保留的 65536。
+    OLLAMA_MODELS.data.push({ id: 'gemma4:12b' })
+
+    const beforePreview = JSON.stringify(cur()['local-ollama'])
+    const preview = await callRoute('consolidate', { provider: 'local-ollama', apply: false })
+    check('归并预览：报告计划中的合并', preview.body.ok === true && preview.body.changed === false && preview.body.actions?.some((item) => item.action === 'merge' && item.applied === false), JSON.stringify(preview.body))
+    check('归并预览：配置一个字节都不动', JSON.stringify(cur()['local-ollama']) === beforePreview && cur()['local-consol-qwen'] !== undefined && cur()['local-consol-gemma'] !== undefined)
+
+    const merged = await callRoute('consolidate', { provider: 'local-ollama', apply: true })
+    const action = merged.body.actions?.[0] ?? {}
+    check('归并：成功且只保留通用名那条', merged.body.ok === true && merged.body.changed === true && action.keep === 'local-ollama', JSON.stringify(merged.body))
+    check('归并：删掉两条重复 provider', cur()['local-consol-qwen'] === undefined && cur()['local-consol-gemma'] === undefined)
+    const kept = cur()['local-ollama']
+    const ids = (kept?.models ?? []).map((model) => model.id).sort()
+    check('归并：模型取并集去重，只留能对话的', JSON.stringify(ids) === JSON.stringify(['gemma4:12b', OLLAMA_TAG]), JSON.stringify(ids))
+    check('归并：embedding 与已删模型都不在', !ids.includes('nomic-embed-text:latest') && !ids.includes('qwen3:14b'))
+    check('归并：winner 自己的模型调参优先，补进来的保留原调参', kept.models.find((model) => model.id === OLLAMA_TAG).contextWindow === 32768 && kept.models.find((model) => model.id === 'gemma4:12b').contextWindow === 65536 && kept.models.every((model) => model.guessedContext === undefined), JSON.stringify(kept.models))
+    check('归并：winner 的 displayName / compat 保留', kept.displayName === '归并赢家' && kept.compat?.thinkingFormat === 'chat-template')
+    check('归并：删除走 mutate unset 而非 update 空对象', mutations.filter((item) => JSON.stringify(item.ops ?? []) === JSON.stringify([{ op: 'unset', path: ['providers', 'local-consol-qwen'] }]) || JSON.stringify(item.ops ?? []) === JSON.stringify([{ op: 'unset', path: ['providers', 'local-consol-gemma'] }])).length >= 2)
+    const after = await callRoute('consolidate', { apply: false })
+    check('归并后再查：没有重复组了', after.body.ok === true && after.body.changed === false && /没有.*重复|不用归并/.test(after.body.message ?? ''), JSON.stringify(after.body))
+  } finally {
+    for (const id of ['local-ollama', 'local-consol-qwen', 'local-consol-gemma']) delete cur()[id]
+    Object.assign(cur(), snapshot)
+    OLLAMA_MODELS.data = OLLAMA_MODELS.data.filter((item) => item.id === OLLAMA_TAG)
+    for (const key of ['nomic-embed-text:latest', 'gemma4:12b']) delete OLLAMA_CAPS[key]
+  }
+}
+
 console.log(`\n${fail === 0 ? '=== 面板宿主侧集成全部通过 ===' : `=== ${fail} 项失败 ===`}`)
 process.exit(fail === 0 ? 0 : 1)

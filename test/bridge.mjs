@@ -6,7 +6,7 @@
  * 集成测试的话，每次 apply 都会重新建一份 gate，测不到同一把锁上的竞争。
  *
  * 覆盖四件事：
- *   1. 路由表齐不齐（15 条 exact，前缀统一）；
+ *   1. 路由表齐不齐（16 条 exact，前缀统一）；
  *   2. [gate-fifo] 同一条重活路由的并发请求必须串行，而且各拿各的结果；
  *   3. 最小间隔（gap）该 429 的 429、该放行的放行，配错的值回落到默认 800ms；
  *   4. 错误语义：405 / 403 / 400 / 413 / 500，以及抛异常之后锁有没有还回去。
@@ -86,10 +86,10 @@ const call = async (route, body, headers) => {
 console.log('\n=== 1. 路由表 ===')
 {
   const routes = makeBridgeRoutes(makeDeps(), { minGapMs: 0 })
-  check('15 条 exact 路由', routes.length === 15, String(routes.length))
+  check('16 条 exact 路由', routes.length === 16, String(routes.length))
   check('全是 exact', routes.every((item) => item.kind === 'exact'))
   check('前缀统一', routes.every((item) => item.path.startsWith(BRIDGE_PREFIX + '/')))
-  const names = ['describe', 'save', 'probe', 'log', 'status', 'check', 'import', 'test', 'launch', 'stop', 'models', 'adopt', 'delete', 'align', 'reconcile']
+  const names = ['describe', 'save', 'probe', 'log', 'status', 'check', 'import', 'test', 'launch', 'stop', 'models', 'adopt', 'delete', 'align', 'reconcile', 'consolidate']
   check('名字一个不缺', names.every((name) => routes.some((item) => item.path === BRIDGE_PREFIX + '/' + name)), names.filter((name) => !routes.some((item) => item.path === BRIDGE_PREFIX + '/' + name)).join(','))
   // [compat-webauth-2026-12-16] 0.3.0 的 WebRoute.auth 默认 'required'，required 且无 Peer → 503。
   // 面板走自己的 loopback/Host/Origin 校验，必须显式声明 anonymous，否则升级后整片 503。
