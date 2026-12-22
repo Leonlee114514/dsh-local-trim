@@ -277,7 +277,7 @@ plugins:
 
 ## 控制面板
 
-面板在**插件详情页**，读写 `cordis.patch.yml` 里的 `local-tool-trim.config`，保存即生效。
+面板在 **设置 → 本地模型裁剪**，也会出现在 **插件页 → dsh-local-trim** 的详情里（DSH 官方 `settings.section` 自动认领，两处是同一块面板）。读写 `cordis.patch.yml` 里的 `local-tool-trim.config`，保存即生效。
 
 | 区域 | 内容 |
 |---|---|
@@ -304,7 +304,7 @@ plugins:
 
 **保存报「被 home patch 覆盖」。** 整段写在 profile 的 `cordis.patch.yml` 里时，`settings.update` 要求合成结果与写入值完全一致。改文件，或删掉 `config:` 段。
 
-**面板不出现。** 槽位 `plugins.detail.section` 由 `@deepseek-ai/dsh-client-ui-plugin-manager` 声明，只被 `dsh-web-app` 依赖。headless / sdk / acp profile 画不出面板，但裁剪照常生效。
+**面板不出现。** 设置入口的槽位 `settings.section` 由 `@deepseek-ai/dsh-client-ui-settings-general` 声明，插件详情里的同款入口由 `@deepseek-ai/dsh-client-ui-plugin-manager` 自动认领；两者都只随 `dsh-web-app` 提供。headless / sdk / acp profile 画不出面板，但裁剪照常生效。
 
 ## 启动自检
 

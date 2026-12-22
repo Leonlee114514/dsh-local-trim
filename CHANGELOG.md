@@ -4,6 +4,21 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.6.4] - 2026-12-23
+
+一句话：**控制面板新增「设置 → 本地模型裁剪」入口；插件详情页照旧可达。**
+
+### 改了什么
+
+- 控制面板改挂 DSH 官方的 `settings.section`（`id: dsh-local-trim`，`order: 100`，标签「本地模型裁剪」）。不再注册旧的 `plugins.detail.section`：最新版 DSH 会把注册包自己的 `settings.section` 自动认领到 `dsh-local-trim` 的插件详情/行页面，两处都渲染同一块设置页组件，只注册一次就不会在详情页里重复出现两份面板。
+- `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-settings`，确保设置槽位先于本插件加载。组件本身仍只依赖 `react` 与原有 HTTP bridge，不引入新的运行时依赖。
+- 测试：渲染自检补齐官方 owner props `{ id, close }` 下的加载与状态显示，并断言只注册 `settings.section` 一条；发布自检增加 settings 模块声明检查。
+
+### 验证
+
+- `npm run verify` 全量通过（语法 / 单元 / 宿主集成 / 平台模拟）。
+- 复现命令：`node test/client.mjs`、`node test/publish.mjs`。
+
 ## [0.6.3] - 2026-12-23
 
 一句话：**provider 的自动 id 从第一次导入起只标识后端，不再把首次导入的模型名写进身份。**

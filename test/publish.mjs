@@ -83,6 +83,11 @@ check(
   Array.isArray(clientInject) && clientInject.includes('@deepseek-ai/dsh-client-ui-plugin-manager'),
   JSON.stringify(clientInject),
 )
+check(
+  'dsh.client.inject 声明了 client-ui-settings（设置页槽位）',
+  Array.isArray(clientInject) && clientInject.includes('@deepseek-ai/dsh-client-ui-settings'),
+  JSON.stringify(clientInject),
+)
 check('engines.dsh 声明了最低版本', typeof pkg.dsh?.engines?.dsh === 'string', String(pkg.dsh?.engines?.dsh))
 check('engines.node 声明了', typeof pkg.engines?.node === 'string', String(pkg.engines?.node))
 

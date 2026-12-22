@@ -211,8 +211,11 @@ function mount(options) {
       register(definition, component) { registered.push({ definition, component }) },
     },
   })
-  const Panel = registered[0]?.component
-  if (typeof Panel !== 'function') throw new Error('apply() 没注册出面板组件')
+  const slotEntry = registered.find((item) => item.definition.name === (options.slot ?? 'settings.section'))
+  const Panel = slotEntry?.component
+  if (typeof Panel !== 'function') throw new Error('apply() 没在 ' + (options.slot ?? 'settings.section') + ' 注册出面板组件')
+  mount.registered ??= new Map()
+  mount.registered.set(options.slot ?? 'settings.section', registered)
 
   // ── 递归渲染 ───────────────────────────────────────────────────────────
   const texts = []
@@ -292,27 +295,37 @@ const ok = async (name, fn) => {
 
 console.log('client.js 面板渲染')
 
-await ok('模块能注册，apply() 挂出 plugins.detail.section', async () => {
+await ok('只注册官方 settings.section 设置页条目（插件页由宿主认领，不重复挂详情槽）', async () => {
   const panel = mount({ bodies: { status: STATUS } })
   assert.ok(panel.buttons.length >= 0)
+  const registered = mount.registered.get('settings.section')
+  assert.deepEqual(registered.map((item) => item.definition.name), ['settings.section'])
+  const settings = registered[0]
+  assert.equal(settings.definition.id, 'dsh-local-trim')
+  assert.equal(settings.definition.order, 100)
+  assert.equal(settings.definition.label, '本地模型裁剪')
+  assert.equal(typeof settings.component, 'function')
 })
 
-await ok('subject 对得上时整块面板渲染出来，status 落定后不再显示「读取中」', async () => {
-  const panel = mount({ bodies: { status: STATUS } })
+await ok('设置页 owner props { id, close } 下整块面板加载并显示状态，不依赖插件 subject', async () => {
+  const panel = mount({ props: { id: 'dsh-local-trim', close: async () => {} }, bodies: { status: STATUS } })
   assert.match(panel.commit(), /读取中/)
   await panel.flushEffects()
   const text = panel.commit()
   assert.match(text, /轻量 harness/)
   assert.match(text, /接管 prompt\.assemble/)
   assert.doesNotMatch(text, /读取中/)
+  assert.ok(panel.calls.includes('status'))
 })
 
-await ok('subject 不是自己的包时返回 null（别的插件的详情页不插队）', async () => {
+await ok('同一个组件在插件页被宿主认领时照常加载（owner 附带的 subject 不影响它）', async () => {
   const panel = mount({
     bodies: { status: STATUS },
-    props: { subject: { kind: 'bundle', pkg: { name: 'some-other-plugin' } } },
+    props: { id: 'dsh-local-trim', close: async () => {}, subject: { kind: 'bundle', pkg: { name: 'some-other-plugin' } } },
   })
-  assert.equal(panel.commit(), '')
+  assert.match(panel.commit(), /读取中/)
+  await panel.flushEffects()
+  assert.match(panel.commit(), /接管 prompt\.assemble/)
 })
 
 await ok('status 拿不到时退回 describe，面板不塌', async () => {

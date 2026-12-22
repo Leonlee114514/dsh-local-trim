@@ -1,8 +1,10 @@
 /**
  * dsh-local-trim 控制面板（client 半边）。
  *
- * 挂在插件详情页的 `plugins.detail.section` 槽位上：在 DSH Web 的
- * 「插件」列表里点开 dsh-local-trim，详情页底部就是这块面板。
+ * 只注册官方 `settings.section`（id dsh-local-trim）：
+ *   · DSH「设置」导航多一项「本地模型裁剪」，直接打开这块面板；
+ *   · DSH 插件页会把注册包自己的 settings.section 认领到 dsh-local-trim 的详情里，
+ *     同一份组件、同一个 HTTP bridge，不必再另挂 plugins.detail.section（否则详情页重复两遍）。
  *
  * 浏览器里拿不到 cordis 服务，所有读写都走宿主侧注册的 HTTP bridge（16 条，全部 POST）：
  *   status   接管状态 + 裁剪收益 + provider 表 + 本插件起过的后端（主视图）
@@ -43,7 +45,6 @@ const PANEL_MODULE = {
     const h = React.createElement
 
     const BRIDGE = '/api/dsh-local-trim'
-    const PACKAGE_NAME = 'dsh-local-trim'
 
     // [P1-25-2026-11-25] fetch 没有默认超时。宿主侧路由挂住时（llama-server 起来了
     // 但永不 accept、端口被防火墙吞掉、后端进程卡死），这个 Promise 永远不 settle，
@@ -1167,7 +1168,8 @@ const PANEL_MODULE = {
       )
     }
 
-    function Panel({ subject }) {
+    // settings.section 的 owner props 是 { id, close }；这块面板不需要它们，全部读写走 bridge。
+    function Panel() {
       const [state, setState] = React.useState({ loading: true })
       const [draft, setDraft] = React.useState(null)
       // [busy-stack] 原来是一个字符串：12 处 `finally { setBusy('') }` 等价于
@@ -1216,8 +1218,6 @@ const PANEL_MODULE = {
       // 而这条路径会整条删掉 provider —— 点错一次就是配置没了。
       const [reconcilePending, setReconcilePending] = React.useState(null)
       const [consolidatePending, setConsolidatePending] = React.useState(false)
-
-      const mine = subject?.kind === 'bundle' && subject?.pkg?.name === PACKAGE_NAME
 
       const applyValues = React.useCallback((values, extra) => {
         setDraft(normalizeDraft(values))
@@ -1278,8 +1278,8 @@ const PANEL_MODULE = {
       }, [applyValues, setBusy])
 
       React.useEffect(() => {
-        if (mine) load()
-      }, [mine, load])
+        load()
+      }, [load])
 
       // [P0-C-2026-11-25] 下面四个 hook 必须留在 early return **之前**。
       //
@@ -1450,9 +1450,6 @@ const PANEL_MODULE = {
           setBusy('')
         }
       }, [adoptForm, load, reloadIfClean, setBusy])
-
-      if (!mine) return null
-
 
       const check = async () => {
         setBusy('check')
@@ -2173,13 +2170,16 @@ const PANEL_MODULE = {
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('plugins.detail.section', () =>
+        // order 100 排在官方模型/常规等项之后；不注册 icon 时壳用默认字形。
+        // 当前 DSH 的插件页会自动认领注册包自己的 settings.section，所以这里只挂一次：
+        // 设置页和 dsh-local-trim 的插件详情/行页面都渲染同一块 Panel，不重复。
+        ctx.slots.inject('settings.section', () =>
           ctx.slots.register(
             {
-              name: 'plugins.detail.section',
-              id: 'dsh-local-trim-panel',
-              order: 200,
-              label: '轻量 harness',
+              name: 'settings.section',
+              id: 'dsh-local-trim',
+              order: 100,
+              label: '本地模型裁剪',
             },
             Panel,
           ),
