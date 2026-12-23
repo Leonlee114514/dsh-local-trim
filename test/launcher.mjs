@@ -150,6 +150,22 @@ await ok('没装 llama.cpp：报「没找到」并列出查过的地方', async 
   assert.ok(Array.isArray(plan.tried) && plan.tried.length > 0, 'tried 应列出候选路径')
 })
 
+await ok('Windows：便携包 bin 布局与自行编译的 build 输出都在 llama.cpp 候选里', async () => {
+  if (process.platform !== 'win32') return
+  const llama = KNOWN_LAUNCHERS.find((item) => item.id === 'llamacpp')
+  const list = llama.candidates({ exists: () => false, listDir: () => [] })
+  const portable = list.find((item) => /\/AI\/llamacpp\/bin\/llama-server\.exe$/i.test(item))
+  assert.ok(portable, 'AI/llamacpp/bin/llama-server.exe 必须在候选表里：' + list.join(', '))
+  assert.ok(list.some((item) => /\/llama\.cpp\/build\/bin\/llama-server\.exe$/i.test(item)))
+  assert.ok(list.some((item) => /\/AI\/llama\.cpp\/build\/bin\/Release\/llama-server\.exe$/i.test(item)))
+  // 不用真机目录：只让便携包路径存在，planLaunch 必须认出它，而不是报「没找到」。
+  const plan = planLaunch({ port: 8090, existsSync: (path) => path === portable, listDir: () => [] })
+  assert.equal(plan.ok, false)
+  assert.match(plan.error, /需要模型文件/)
+  assert.ok(plan.tried.includes(portable))
+  assert.doesNotMatch(plan.error, /没找到 llama\.cpp/)
+})
+
 await ok('不认识的端口给出可执行的下一步', async () => {
   const plan = planLaunch({ port: 9999, existsSync: () => true })
   assert.equal(plan.ok, false)

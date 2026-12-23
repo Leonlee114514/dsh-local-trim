@@ -340,7 +340,7 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 |---|---|---|---|
 | 用户目录 / 数据目录 | `%USERPROFILE%` / `%LOCALAPPDATA%` | `~` / `~/Library/Application Support` | `~` / `$XDG_DATA_HOME` |
 | 找 ollama | `%LOCALAPPDATA%\Programs\Ollama`、`Program Files`、`~/AI/ollama`、PATH | `.app` 包内、Homebrew、PATH | `/usr/local/bin`、`/usr/bin`、`/snap/bin`、PATH |
-| 找 llama-server | `%LOCALAPPDATA%\llama.cpp`、`~/AI/llama.cpp`、WorkBuddy build、PATH | Homebrew、`/usr/local/bin`、PATH | 同 macOS |
+| 找 llama-server | `%LOCALAPPDATA%\llama.cpp`、`~/AI/llama.cpp`、`~/AI/llamacpp/bin`、`~/llama.cpp/build/bin`（含 `Release` 与 `~/AI/` 下的源码树）、WorkBuddy build、PATH | Homebrew、`/usr/local/bin`、PATH | 同 macOS |
 | 找 vLLM / LM Studio | `LM-Studio\lms.exe`、`Program Files`、PATH | `.app` 包内、PATH | `/usr/local/bin`、PATH |
 | 扫权重 | `~/models`、`~/llama.cpp/models`、`~/AI/models`、`~/Downloads`、`%LOCALAPPDATA%\ollama\models` | `~/models`、`~/llama.cpp/models`、`~/.cache/llama.cpp`、`~/.ollama/models`、LM Studio 数据目录 | `~/models`、`~/.ollama/models`、`/usr/share/ollama/.ollama/models`、`/usr/lib/ollama/models`、`/opt/ollama/models` |
 | 显存探测 | `nvidia-smi`（system32，靠 PATH） | `nvidia-smi` / `rocm-smi` / `sysctl hw.memsize` | `nvidia-smi` / `rocm-smi` |

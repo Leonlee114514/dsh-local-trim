@@ -4,6 +4,23 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.6.7] - 2026-12-23
+
+一句话：**修 Windows 上 `~/AI/llamacpp/bin` 便携安装的 llama-server 找不到，导致「一键配置并试跑」卡在 launch。**
+
+### 根因与修复
+
+- 实际二进制在 `C:\Users\Lyonl\AI\llamacpp\bin\llama-server.exe`，候选表只有 `%LOCALAPPDATA%\llama.cpp\llama-server.exe`、`~/AI/llama.cpp/llama-server.exe` 和 PATH —— 三个都不命中，于是 `planLaunch` 返回「本机没找到 llama.cpp 的可执行文件」。
+- 候选表补上 Windows 常见安装布局：`~/AI/llamacpp/bin/llama-server.exe`、`~/AI/llamacpp/llama-server.exe`，以及自行编译常见的 `~/llama.cpp/build/bin/llama-server.exe`、`~/llama.cpp/build/bin/Release/llama-server.exe`、`~/AI/llama.cpp/build/bin/llama-server.exe`、`~/AI/llama.cpp/build/bin/Release/llama-server.exe`。
+- 查找顺序仍是显式 `LLAMA_SERVER_BIN` → 标准位置 → 常见目录 → WorkBuddy → PATH；显式环境变量优先级不变。`llama-server --help` 的能力探测与自动参数拼装沿用原路径。
+
+### 验证
+
+- 新增 Windows 回归：便携包 `bin` 与 `build/bin[/Release]` 都在候选里；只让便携包路径「存在」时，`planLaunch` 认出它并进入「需要模型文件」，不再报没找到。
+- 实机用 Qwen4-35B-A3B Heretic 第一分片调用 `planLaunch({ port: 8090, modelPath })`：返回 `ok:true`，命令为实际存在的 `AI/llamacpp/bin/llama-server.exe`，参数含 `-m`、`--port 8090`、`--alias`、q8_0 KV、`-c 65536 --n-predict 8192`。
+- 只验证了可执行文件解析与参数生成，没有额外拉起第二份 35B 进程；原 8080 上手动启动的进程不碰。
+- `npm run verify` 全量通过。
+
 ## [0.6.6] - 2026-12-23
 
 一句话：**修掉 0.6.5 没修到的地方：面板入口自己传了 `depth: 2`；同时把普通模型库从固定层数改成按预算递归，不再对目录布局打补丁。**
