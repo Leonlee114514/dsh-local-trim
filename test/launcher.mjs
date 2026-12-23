@@ -1073,6 +1073,31 @@ await ok('扫本机 gguf：Downloads 只扫一层', async () => {
   assert.deepEqual(names, ['a.gguf', 'b.gguf'])
 })
 
+await ok('扫本机 gguf：默认深度覆盖 AI/models/gguf/家族/变体/权重', async () => {
+  const dir = '/models/gguf/qwen4-35b-a3b/UD-IQ4_XS'
+  const tree = {
+    '/models': ['gguf', 'notes.txt'],
+    '/models/gguf': ['qwen4-35b-a3b'],
+    '/models/gguf/qwen4-35b-a3b': ['UD-IQ4_XS'],
+    [dir]: ['Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf', 'Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf', 'mmproj-BF16.gguf'],
+  }
+  const list = scanLocalModels({
+    dirs: ['/models'],
+    exists: (target) => target === '/models' || target.startsWith('/models/'),
+    listDir: (target) => tree[target] ?? [],
+    statIsDir: (target) => Object.hasOwn(tree, target),
+    statSize: (target) => (target.endsWith('00002-of-00002.gguf') ? 200 : /\.gguf$/.test(target) ? 100 : 1),
+    readHead: () => '',
+    readMeta: (target) => (target.endsWith('mmproj-BF16.gguf') ? { 'general.type': 'mmproj' } : { 'general.name': 'Qwen4-35B-A3B' }),
+  })
+  const first = list.find((item) => item.name === 'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf')
+  assert.ok(first, '四层目录下的主权重必须被默认扫描收录')
+  assert.equal(first.sizeBytes, 300, '分片体积按整组求和')
+  assert.equal(first.shardCount, 2)
+  assert.equal(list.some((item) => item.name.includes('00002-of-00002')), false, '后续分片不单独列出')
+  assert.equal(list.find((item) => item.name === 'mmproj-BF16.gguf')?.mmproj, true, '投影文件标为 mmproj')
+})
+
 await ok('扫本机 gguf：没超限时不谎报 truncated', async () => {
   const list = scanLocalModels({
     dirs: ['/models'],
