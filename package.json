@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-trim",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "description": "为本地小模型裁剪出的一套轻量harness：只对本地 provider 收窄工具集、提示词段落与工具 schema，让 16K-64K 的上下文窗口装得下。首次运行自动注册 llama.cpp / Ollama / vLLM / LM Studio，附带控制面板用于扫描权重、拉起后端、查看裁剪收益。云端 provider 保持隔离原封不动。",
   "type": "module",
   "main": "lib/index.js",

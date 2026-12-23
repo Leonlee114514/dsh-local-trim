@@ -1073,12 +1073,14 @@ await ok('扫本机 gguf：Downloads 只扫一层', async () => {
   assert.deepEqual(names, ['a.gguf', 'b.gguf'])
 })
 
-await ok('扫本机 gguf：默认深度覆盖 AI/models/gguf/家族/变体/权重', async () => {
-  const dir = '/models/gguf/qwen4-35b-a3b/UD-IQ4_XS'
+await ok('扫本机 gguf：默认按预算递归，覆盖 gguf/家族/变体/子目录/权重', async () => {
+  const variant = '/models/gguf/qwen4-35b-a3b/UD-IQ4_XS'
+  const dir = variant + '/restored-v3'
   const tree = {
     '/models': ['gguf', 'notes.txt'],
     '/models/gguf': ['qwen4-35b-a3b'],
     '/models/gguf/qwen4-35b-a3b': ['UD-IQ4_XS'],
+    [variant]: ['restored-v3'],
     [dir]: ['Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf', 'Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf', 'mmproj-BF16.gguf'],
   }
   const list = scanLocalModels({

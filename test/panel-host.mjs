@@ -61,6 +61,15 @@ const OLLAMA_TAG = 'qwen3:4b'
   process.env.OLLAMA_MODELS = OLLAMA_FIXTURE_ROOT.replaceAll('\\', '/')
 }
 
+// 面板路由的真实扫描契约：模型文件在 <模型库>/gguf/<家族>/<变体>/<权重>.gguf。
+// 这是第三层子目录；入口自己写死较浅的 depth 时，单测 scanLocalModels() 再绿，
+// 用户在面板上仍然看不到模型。
+const DEEP_MODEL_ROOT = join(tmpdir(), 'dsh-local-trim-deep-models')
+const DEEP_MODEL_NAME = 'DeepFixture-35B-A3B-IQ4_XS-00001-of-00002.gguf'
+mkdirSync(join(DEEP_MODEL_ROOT, 'gguf', 'family', 'variant'), { recursive: true })
+writeFileSync(join(DEEP_MODEL_ROOT, 'gguf', 'family', 'variant', DEEP_MODEL_NAME), Buffer.from('GGUF'))
+process.env.DSH_LOCAL_MODELS_DIR = DEEP_MODEL_ROOT.replaceAll('\\', '/')
+
 const { apply } = await import('../lib/index.js')
 
 let fail = 0
@@ -448,6 +457,7 @@ console.log('\n=== 13. models：列出本机已下好的 gguf ===')
     (body.models ?? []).every((item) => typeof item.path === 'string' && typeof item.name === 'string'),
   )
   check('mmproj 被标出来（供前端过滤）', (body.models ?? []).every((item) => typeof item.mmproj === 'boolean'))
+  check('models 路由扫到 gguf/家族/变体/权重 第三层子目录', (body.models ?? []).some((item) => item.name === DEEP_MODEL_NAME), (body.models ?? []).map((item) => item.name).join(','))
 }
 
 console.log('\n=== 14. adopt：没选模型文件时直接说清楚 ===')
