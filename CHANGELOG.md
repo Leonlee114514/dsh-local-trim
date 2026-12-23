@@ -4,6 +4,15 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.6.10] - 2026-12-24
+
+一句话：**dsh-purge-safe 的原始提示词整段删掉，不再压缩成自己的形状；轻量提示词只由 dsh-local-trim 自己注入。**
+
+- 0.6.9 仍把 `dsh-purge-safe:system-head` 当成可以 `spliceInject` 的注入段，相当于把别人 32K 的段壳保留、换成我们的正文。这个插件只在本机存在，其他机器不装，没必要为它保留一套“压缩 dsh-purge-safe 注入”的兼容逻辑。
+- 注入识别收紧为只认本插件自己的段与旧 `dsh-purge` / `dsh-purge:*`。`dsh-purge-safe`、`:system-head`、`:anchor` 整段删除，不换正文、不留空壳。
+- 删除后由本插件照常注入一页纸：有 purge 环境时补 `dsh-purge` 段，没有时用自己的 `local-trim:inject`。`dsh-purge-safe:runtime-facts` 是运行事实，不属于提示词注入，保留原文。
+- `test/hostnames.mjs` 回归改为断言：原始 `HEAD-ONLY` 正文一个字都不剩、没有 `dsh-purge-safe:system-head` 壳、恰好只有一个本插件注入段；实机 21 段 + anchor 的合成输出正文仍为 4,230 字符（测试正文 5 字符）。`npm run verify` 全量通过。
+
 ## [0.6.9] - 2026-12-23
 
 一句话：**修复 DSH 0.3.0 / dsh-purge-safe 2.0.5 下的“只省 40%”：新段名不再逃过裁剪，也不再拿轻量提示词覆盖无关的 runtime-facts / anchor。**
