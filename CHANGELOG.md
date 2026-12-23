@@ -4,6 +4,25 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.6.9] - 2026-12-23
+
+一句话：**修复 DSH 0.3.0 / dsh-purge-safe 2.0.5 下的“只省 40%”：新段名不再逃过裁剪，也不再拿轻量提示词覆盖无关的 runtime-facts / anchor。**
+
+### 根因
+
+- 实机 58,189 字符共有 21 个真实段，旧 13 条有效 dropSections 只命中 `dshpg-capabilities`（1,624 字符）。看起来像“提示词本来就没多少可裁”，实际是段名漂移让大部分规则打空了。
+- `dsh-purge-safe:runtime-facts`（836）与 `:anchor`（18,039）只是沿用旧前缀。原判据 `startsWith('dsh-purge')` 把 runtime-facts / anchor 全当成同一份待替换注入；结果不是删掉，而是又写一份轻量提示词。实测 raw 21 段 → 25,065 字符，其中 `system-head` 32,364 与 `runtime-facts` 836 都被换成了 983 字符注入，精确解释日志里的“丢 1624 / 输出 25065”。
+- 新版本把搜索引擎提示改名为 `union-search:engines`（1,700），旧配置里的 `free-search:engines` 不命中。新锚点叫 `dsh-purge-safe:anchor`，旧配置里的 `dsh-purge:anchor` 从来不是新名字。
+- 最大单段 `computer-use:dsh-cua` 有 17,701 字符，而本地白名单没有 `cua_run_code`。`tools.restrict` 对 scoped 注册的 CUA 不生效，schema 里仍看得到它，但没必要保留整篇使用说明。
+
+### 修复
+
+- 注入段只认自己的名字、旧 `dsh-purge` / `dsh-purge:*` 注入，以及 `dsh-purge-safe` / `dsh-purge-safe:system-head`。不再吞 `runtime-facts` 或 `anchor`。
+- 旧的 drop 名字继续生效：`free-search:engines` → `union-search:engines`，`dsh-purge:anchor` → `dsh-purge-safe:anchor`。不改写已保存的自定义 profile。
+- 白名单外的工具说明裁剪：`computer-use:dsh-cua` 只在 keep 不含 `cua_run_code` / `cua_*` 时丢；`bcdp-browser` 同理按 `bcdp_*` 判定。用户把 CUA 加回 keep，说明也回来。
+- 新增 `test/hostnames.mjs`，用实机 21 段名字与长度回归：同输入 + anchor 的正文从旧算法约 41K 降到 4,230（测试注入 5 字符；真实 983 字符正文则约 5.2K）。核对 runtime-facts 原文保留且只有一份替代注入、pty 工具段不误删、keep 含 CUA 时说明保留。
+- `npm run verify` 全量通过。
+
 ## [0.6.8] - 2026-12-23
 
 一句话：**启动等待默认从 20 秒提高到 180 秒，35B 级模型冷加载不再在监听前被当成失败回收。**
