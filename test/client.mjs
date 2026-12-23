@@ -59,7 +59,7 @@ const STATUS = {
     enabled: true,
     promptTrim: true,
     schemaTrim: true,
-    launchTimeout: 20,
+    launchTimeout: 180,
     smokeTimeout: 60,
     routes: ['local-ollama'],
     keepTools: [],

@@ -239,7 +239,7 @@ plugins:
       toolDescLimit: 140          # 0 = 不截断
       toolParamDescLimit: 90      # 0 = 不截断
       launchCommand: ''           # 面板「拉起」用的命令
-      launchTimeout: 20           # 拉起后等端口，3–600 秒
+      launchTimeout: 180          # 拉起后等端口，3–600 秒；大权重冷加载可调高
       smokeTimeout: 60            # 试跑超时，5–600 秒
       bridgeThrottleMs: 800       # 面板请求最小间隔，0 = 关掉间隔限制
       injectText: ''              # 留空则读 light-inject.md，再退到内置一页纸
