@@ -72,7 +72,7 @@ const check = (label, ok, extra = '') => {
   results.push(`  ${ok ? '✓' : '✗'} ${label}${extra ? '  ' + extra : ''}`)
 }
 
-apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false })
+apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false, detectPrivateNetworks: true })
 
 // 从注册的 handler 里取出 assemble 的那个
 const assembleHandler = calls.find((c) => c.event === 'system-prompt/assemble')?.handler
@@ -103,7 +103,7 @@ for (const provider of CLOUD) {
 
 // 不写 routes（undefined / 非数组）时按「没给名单」处理 = 自动识别，不猜任何 provider 名
 calls.length = 0
-apply(makeCtx(), { injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false })
+apply(makeCtx(), { injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false, detectPrivateNetworks: true })
 const h2 = calls.find((c) => c.event === 'system-prompt/assemble')?.handler
 const a1 = makeAssembly()
 check('routes 缺省仍走自动识别（local-qwen 命中）', (await h2(a1, { agent: makeAgent('local-qwen') }, async () => a1)) !== a1)
@@ -114,7 +114,7 @@ check('routes 缺省时云端仍放行', (await h2(a4, { agent: makeAgent('deeps
 
 // schemaTrim: false 时 tools 不动
 calls.length = 0
-apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false })
+apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false, detectPrivateNetworks: true })
 const h3 = calls.find((c) => c.event === 'system-prompt/assemble')?.handler
 const a3 = makeAssembly()
 const out3 = await h3(a3, { agent: makeAgent('local-qwen') }, async () => a3)
@@ -124,7 +124,7 @@ check('schemaTrim=false 时 tools 原样', out3.tools === a3.tools)
 // dsh-purge 升级时可能把段名改成 `dsh-purge:v2`。精确匹配会让那段 25K 正文换不掉，
 // 只剩段裁剪在起作用（省 3.4K 而不是 28K）。所以按前缀认。
 calls.length = 0
-apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false })
+apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false, detectPrivateNetworks: true })
 const h4 = calls.find((c) => c.event === 'system-prompt/assemble')?.handler
 
 const variantAssembly = () => ({
@@ -147,7 +147,7 @@ check('段名带后缀时注入正文进了装配', vTexts.some((t) => t.include
 // 没有 dsh-purge 的机器：不许冒用别人的段名凭空造段。
 delete globalThis.__dshPurgeHungPrompt
 calls.length = 0
-apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false })
+apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: false, selfCheck: false, provision: false, detectPrivateNetworks: true })
 const h5 = calls.find((c) => c.event === 'system-prompt/assemble')?.handler
 const bareAssembly = () => ({ sections: [makeSection('harness:identity', 'identity')], contexts: [], tools: [] })
 const b1 = bareAssembly()
@@ -162,7 +162,7 @@ globalThis.__dshPurgeHungPrompt = () => 'X'.repeat(200)
 // 一条畸形 schema 让 JSON.stringify 抛错，异常会穿出 trimAssembly 被外层 catch 吞掉，
 // 结果是整份裁剪（含提示词裁剪、注入替换）一起失效，面板只显示「未裁剪」。
 calls.length = 0
-apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: true, selfCheck: false, provision: false })
+apply(makeCtx(), { routes: [], injectText: 'LIGHT', schemaTrim: true, selfCheck: false, provision: false, detectPrivateNetworks: true })
 const h6 = calls.find((c) => c.event === 'system-prompt/assemble')?.handler
 
 const badSchemaCases = []

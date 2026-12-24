@@ -1128,6 +1128,50 @@ await ok('扫本机 gguf：没超限时不谎报 truncated', async () => {
   assert.equal(list.scannedEntries, 2)
 })
 
+// [P2-c-2026-12-24] 时间预算与目录身份去重 —— 慢盘（网络挂载）与符号链接循环的边界。
+await ok('扫本机 gguf：时间预算用尽就停，并标 truncated', async () => {
+  // 条目数封顶挡不住慢盘：一次 readdir 就几十毫秒时，必须按时间停，
+  // 否则面板上就是「点了没反应」，而宿主主线程被同步 IO 钉住。
+  let clock = 0
+  const list = scanLocalModels({
+    dirs: ['/models'],
+    exists: () => true,
+    listDir: () => {
+      clock += 1_000
+      return ['a.gguf', 'b.gguf', 'c.gguf']
+    },
+    statIsDir: () => false,
+    statSize: () => 1024,
+    now: () => clock,
+    maxScanMs: 500,
+  })
+  assert.equal(list.length, 0, '超时后一个都不该收')
+  assert.equal(list.truncated, true, '超时要标成清单被截断，不能假装扫全了')
+})
+
+await ok('扫本机 gguf：目录身份去重，符号链接循环不会往下钻', async () => {
+  // ~/models/loop -> ~/models：路径名每深一层都不一样，只有 dev:ino 认得出是同一个目录。
+  const tree = {
+    '/models': ['loop', 'a.gguf'],
+    '/models/loop': ['loop', 'b.gguf'],
+  }
+  let dirCalls = 0
+  const list = scanLocalModels({
+    dirs: ['/models'],
+    exists: () => true,
+    listDir: (dir) => {
+      dirCalls += 1
+      return tree[dir] ?? []
+    },
+    statIsDir: (target) => Object.hasOwn(tree, target),
+    statSize: () => 1024,
+    dirId: () => 'd:1:1',
+  })
+  assert.deepEqual(list.map((item) => item.name), ['a.gguf'])
+  assert.equal(list.truncated, false, '这是拦住了循环，不是撞到了上限')
+  assert.equal(dirCalls, 1, '同一个目录只该被枚举一次')
+})
+
 // ── Ollama 存储 ───────────────────────────────────────────────────────
 
 // ollama 的权重文件叫 sha256-<摘要>，没有扩展名；名字在 manifests 的**路径**里。

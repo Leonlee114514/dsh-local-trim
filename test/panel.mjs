@@ -192,10 +192,13 @@ await ok('enabled=false 时不报警，只显示已关闭', () => {
 
 console.log('status: provider 判定与计数')
 
-await ok('回环/私有网段算本地', () => {
+await ok('回环 / 容器网关算本地，私网段默认不算', () => {
   assert.equal(isLocalProvider('x', 'http://127.0.0.1:11434/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://192.168.1.9:8090/v1'), true)
   assert.equal(isLocalProvider('x', 'http://host.docker.internal:8000/v1'), true)
+  // [P1-2-2026-12-24] 私网段只是「大概在我局域网里」的猜测：公司网 / 共享网 / VPN 上
+  // 常挂着别人家的云端网关，默认按本地裁掉等于静默毁掉一条正常请求。要用就显式打开。
+  assert.equal(isLocalProvider('x', 'http://192.168.1.9:8090/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://192.168.1.9:8090/v1', { privateNetworks: true }), true)
 })
 
 await ok('名字带本地标记也算本地', () => {
@@ -226,26 +229,41 @@ await ok('域名前缀像 localhost 的公网地址不算本地', () => {
   assert.equal(isLocalProvider('x', 'http://localhost@attacker.com/v1'), false)
 })
 
-await ok('回环整段 / CGNAT 算本地，APIPA 不算', () => {
+await ok('回环整段恒算本地；CGNAT / 私网要显式打开，APIPA 永不算', () => {
+  const P = { privateNetworks: true }
   assert.equal(isLocalProvider('x', 'http://127.0.0.2:8090/v1'), true)
   assert.equal(isLocalProvider('x', 'http://127.1.2.3:8090/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://100.101.102.103:8000/v1'), true)
+  // [P1-2-2026-12-24] CGNAT / Tailscale 与 RFC1918 都是「局域网猜测」，默认放行。
+  assert.equal(isLocalProvider('x', 'http://100.101.102.103:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://100.101.102.103:8000/v1', P), true)
   // 169.254/16 是 APIPA（DHCP 没拿到地址时自己编的），上面没人跑推理服务。
   // 算本地只会让一条本来就通不了的配置照样被裁 —— 掩盖真正的问题。
   assert.equal(isLocalProvider('x', 'http://169.254.1.5:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://169.254.1.5:8000/v1', P), false)
   // 172.16-31 是私有，两端外面不是
-  assert.equal(isLocalProvider('x', 'http://172.16.0.1:8000/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://172.31.255.254:8000/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://172.15.0.1:8000/v1'), false)
-  assert.equal(isLocalProvider('x', 'http://172.32.0.1:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://172.16.0.1:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://172.16.0.1:8000/v1', P), true)
+  assert.equal(isLocalProvider('x', 'http://172.31.255.254:8000/v1', P), true)
+  assert.equal(isLocalProvider('x', 'http://172.15.0.1:8000/v1', P), false)
+  assert.equal(isLocalProvider('x', 'http://172.32.0.1:8000/v1', P), false)
 })
 
-await ok('IPv6 与 mDNS / 单标签主机名也算本地', () => {
+await ok('IPv6 回环恒真；ULA / 链路本地 / mDNS / 单标签名要显式打开', () => {
+  const P = { privateNetworks: true }
   assert.equal(isLocalProvider('x', 'http://[::1]:11434/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://[fd00::5]:8000/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://[fe80::1]:8000/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://macbook.local:8000/v1'), true)
-  assert.equal(isLocalProvider('x', 'http://gpu-box:8000/v1'), true)
+  assert.equal(isLocalProvider('x', 'http://[::]:11434/v1'), true)
+  // [P1-2-2026-12-24] ULA / fe80 与 .local、单标签主机名同属「局域网猜测」：
+  // VPN 与公司网里常挂着别人的网关，默认一律放行，用户真在内网跑再打开。
+  assert.equal(isLocalProvider('x', 'http://[fd00::5]:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://[fd00::5]:8000/v1', P), true)
+  assert.equal(isLocalProvider('x', 'http://[fe80::1]:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://[fe80::1]:8000/v1', P), true)
+  assert.equal(isLocalProvider('x', 'http://macbook.local:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://macbook.local:8000/v1', P), true)
+  assert.equal(isLocalProvider('x', 'http://gpu-box:8000/v1'), false)
+  assert.equal(isLocalProvider('x', 'http://gpu-box:8000/v1', P), true)
+  // `.localhost` 是 RFC 6761 保留给回环的，恒真。
+  assert.equal(isLocalProvider('x', 'http://app.localhost:8080/v1'), true)
 })
 
 await ok('新后端名字也算本地', () => {

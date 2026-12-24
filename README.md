@@ -37,7 +37,7 @@ llama.cpp / Ollama / vLLM / LM Studio，本机或局域网都行。端点探测�
 
 ```bash
 dsh plugin add dsh-local-trim
-dsh plugin add dsh-local-trim@0.6.1   # 钉版本
+dsh plugin add dsh-local-trim@0.7.0   # 钉版本
 ```
 
 ### 2. 从 GitHub 装（需要机器上有 git）
@@ -232,8 +232,9 @@ plugins:
       routes: []                  # [] = 自动识别
       promptTrim: true            # 提示词面 + 注入面
       schemaTrim: true            # schema 面
-      provision: true             # 一步到位：探端点并写 provider
+      provision: true             # 一步到位：探端点并写 provider（对象形态见下）
       autoDetectBaseURL: true
+      detectPrivateNetworks: false # 私网 IP / 局域网主机名也算本地；默认只认回环
       selfCheck: true
       debugWrap: false
       toolDescLimit: 140          # 0 = 不截断
@@ -270,7 +271,7 @@ plugins:
 三层优先级，前面的赢：
 
 1. 配置项 `injectText`
-2. `~/.dsh/local-llm/light-inject.md`
+2. `$DSH_HOME/local-llm/light-inject.md`（`DSH_HOME` 未设时为 `~/.dsh/local-llm/light-inject.md`）
 3. 内置 `DEFAULT_INJECT`（一页纸：身份 + 5 条准则 + 工具速查 + 输出格式）
 
 段名：装了 dsh-purge 就沿用它的段名 `dsh-purge`，没装则写 `local-trim:inject`。读取时两个名字都认，前缀也照旧识别。
@@ -295,7 +296,7 @@ plugins:
 - **删除**：走 `settings.mutate` unset，不是 update。继承来的 provider 删不掉，会回读确认并说明原因。
 - **「N 模型」**：读后端实况，四态 —— 一致 / 后端还有没注册的 / 配置里有已消失的 / 全都不在了。
 - **对齐**：把 `models:` 改成后端真有的那份，活着条目原样保留，连不上就不写，不会对齐成 0 个。Ollama 额外读 `/api/show` 的 `capabilities`，只留能对话的模型；`nomic-embed-text` 这类向量模型不会补进来。没有能力信息时保守保留，不靠名字猜。
-- **对账**：启动时自动跑一次，只做减法，绝不补模型；后端明确标成不能对话的模型也会被摘掉。`provision.reconcile: false` 可关。
+- **对账**：启动时自动跑一次，**默认只报告、不写配置** —— 发现「整条后端都不可用」或「有模型后端没有」时只记日志并在状态下说明，绝不自动删 provider。要恢复自动清理，显式设 `provision.reconcileApply: true`；`provision.reconcile: false` 则连报告都关掉。后端明确标成不能对话的模型（`/api/show` 的 capabilities）只在对账真正执行时才摘。
 - **归并重复项**：同一个后端被导入或按模型注册了多次（例如 `local-ollama`、`local-ollama-qwen3-5-9b`、`local-ollama-gemma4-12b`）时，状态区会出现黄色提示和「归并重复项」按钮。先预览、再确认；存活对话模型最多的那条 profile 与调参优先（平手取通用名），模型取各条**声明且存活**的并集，忽略 embedding。归并结果固定写回通用后端 id，旧 slug id 一律删除；自动生成的旧显示名一并纠正，自定义显示名保留。只并同一规范化端点，不碰云端配置。
 
 ### 面板的三个常见问题
@@ -308,7 +309,7 @@ plugins:
 
 ## 启动自检
 
-启动时自检 11 项，写 `~/.dsh/local-llm/local-trim.log`：tools / systemPrompt / dsh-purge（可选）/ assemble 接管 / 轻量注入正文 / 工具白名单 / 裁剪段落 / 生效路由 / schema 瘦身 / 一步到位 / client 半边。
+启动时自检 11 项，写 `$DSH_HOME/local-llm/local-trim.log`（`DSH_HOME` 未设时为 `~/.dsh/local-llm/local-trim.log`）：tools / systemPrompt / dsh-purge（可选）/ assemble 接管 / 轻量注入正文 / 工具白名单 / 裁剪段落 / 生效路由 / schema 瘦身 / 一步到位 / client 半边。
 
 - 结论只写变化：`[800, 2500, 6000]` ms 三次重试 + 6500 ms 复核，结论变了才补一行，没变一个字都不说。
 - client 半边三态：`✓` 有宿主 / `·` 没有宿主（用 `·` 不用 `✗`，headless profile 属正常）/ `…` 待探测。
@@ -374,7 +375,7 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 | `WebRoute.auth` 默认 `'required'` | 没有 Peer 时面板路由整片 503 | 15 条路由显式 `auth: 'anonymous'`（回环口，安全由自带 `guard()` 管） |
 | `sessionProjections.stateOf()` 标 deprecated | 每轮装配刷一条 warn，日志被填满 | 先 `agent.model.current()`，投影只作兜底 |
 
-`engines.dsh` 仍是 `>=0.1.7-rc.1`：宿主的兼容检查带 `includePrerelease: true`（`dsh-app-boot/src/plugin-compatibility.ts:51`），prerelease 版本本来就在范围内，不需要放宽区间。
+`engines.dsh` 仍是 `>=0.1.7-rc.1`：宿主的兼容检查带 `includePrerelease: true`（`dsh-app-boot/src/plugin-compatibility.ts:51`），prerelease 版本本来就在范围内，不需要放宽区间。**这个区间不是装饰**：不满足时宿主直接拒绝加载并抛错（`dsh-app-boot/lib/index.js:3054-3055`），不是警告；要强行装得用 `dsh plugin allow-version` 给具体版本开豁免。所以这里不写上界 —— 真正的兼容性由上面四条能力探测保证，写死上界只会在新版本上把插件误判成不可用。
 
 `test/compat.mjs` 把上面四条钉成回归，判据是「restrict 真的被调到了」而不是「没抛错」。
 
@@ -390,7 +391,7 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 ## 开发
 
 ```bash
-npm run verify         # check + test：26 个文件语法 + 13 套单元 + 跨平台推演
+npm run verify         # check + test：29 个文件语法 + 16 套单元 + 跨平台推演
 npm run check          # 逐文件 node --check
 npm run test           # 全部套件
 npm run test:portable  # 三平台路径推演

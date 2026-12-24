@@ -230,8 +230,12 @@ const PANEL_MODULE = {
         lineHeight: 1.6,
       },
       title: { fontSize: 14, fontWeight: 600, margin: '14px 0 6px' },
-      row: { display: 'flex', alignItems: 'center', gap: 8, margin: '6px 0' },
+      // [layout-2026-12-24] 窄面板里不换行的一排控件会把彼此挤成竖条（按钮字被拆成
+      // 「一 / 键 / 配 / 置」、复选框文字一个字一行）。行一律允许折行，标签与按钮不收缩。
+      row: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, rowGap: 6, margin: '6px 0' },
       label: { flex: '0 0 140px', color: MUTED },
+      // 紧跟复选框/下拉的说明文字：不折行、不被压扁
+      inline: { display: 'inline-flex', gap: 6, alignItems: 'center', whiteSpace: 'nowrap', flexShrink: 0 },
       // 小徽标：标出这一行来自哪个引擎（Ollama / llama.cpp），一眼能分辨。
       tag: {
         flexShrink: 0,
@@ -255,6 +259,7 @@ const PANEL_MODULE = {
         color: 'inherit',
       },
       select: {
+        flexShrink: 0,
         padding: '5px 8px',
         fontSize: 13,
         fontFamily: 'inherit',
@@ -277,6 +282,8 @@ const PANEL_MODULE = {
         resize: 'vertical',
       },
       button: {
+        flexShrink: 0,
+        whiteSpace: 'nowrap',
         padding: '5px 14px',
         fontSize: 13,
         fontFamily: 'inherit',
@@ -287,6 +294,8 @@ const PANEL_MODULE = {
         cursor: 'pointer',
       },
       small: {
+        flexShrink: 0,
+        whiteSpace: 'nowrap',
         padding: '2px 9px',
         fontSize: 12,
         fontFamily: 'inherit',
@@ -298,6 +307,20 @@ const PANEL_MODULE = {
       },
       primary: { background: '#247bbf', borderColor: '#247bbf', color: '#fff' },
       hint: { color: MUTED, fontSize: 12 },
+      // info 图标：补充说明收在这里，title 与 aria-label 同一句话，读屏能听到
+      info: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 18,
+        height: 18,
+        flexShrink: 0,
+        color: MUTED,
+        cursor: 'help',
+        verticalAlign: 'middle',
+      },
+      // 标签 + info 的小标题行
+      head: { display: 'inline-flex', alignItems: 'center', gap: 4 },
       bad: { color: '#c0392b', fontSize: 12, whiteSpace: 'pre-wrap' },
       good: { color: '#1e8449', fontSize: 12, whiteSpace: 'pre-wrap' },
       band: {
@@ -327,6 +350,8 @@ const PANEL_MODULE = {
       provider: {
         display: 'flex',
         alignItems: 'center',
+        flexWrap: 'wrap',
+        rowGap: 6,
         gap: 10,
         padding: '7px 10px',
         borderRadius: 8,
@@ -351,6 +376,9 @@ const PANEL_MODULE = {
     const BOOL_ROWS = [
       ['enabled', '启用裁剪', true],
       ['autoDetectBaseURL', '按 baseURL 自动识别', true],
+      // [P1-2-2026-12-24] 默认 false，与 lib/config.js 的 zod 默认值一致：私网段 /
+      // 局域网主机名只是「大概在我局域网里」，公司网与 VPN 上常挂着别人家的云端网关。
+      ['detectPrivateNetworks', '私网 IP / 局域网主机名也算本地', false],
       ['promptTrim', '裁剪系统提示词', true],
       ['schemaTrim', '瘦身工具 schema', true],
       ['selfCheck', '启动时打印自检', false],
@@ -454,6 +482,22 @@ const PANEL_MODULE = {
       return h('span', { style: S.badge, title }, dot(tone), h('span', null, text))
     }
 
+    // [copy-2026-12-24] 补充说明一律收进这个图标，不再常驻成段文字。悬停给 title，
+    // 键盘聚焦可停留，读屏读 aria-label —— 同一句话，不靠视觉才拿得到。
+    function Info({ text }) {
+      return h(
+        'span',
+        { style: S.info, title: text, role: 'img', 'aria-label': text, tabIndex: 0 },
+        h(
+          'svg',
+          { width: 13, height: 13, viewBox: '0 0 16 16', 'aria-hidden': true, style: { display: 'block' } },
+          h('circle', { cx: 8, cy: 8, r: 7, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4 }),
+          h('rect', { x: 7.25, y: 6.9, width: 1.5, height: 4.8, rx: 0.75, fill: 'currentColor' }),
+          h('circle', { cx: 8, cy: 4.7, r: 1, fill: 'currentColor' }),
+        ),
+      )
+    }
+
     // ── 模型的来源与端口 ──────────────────────────────────────────────────
     // 这两个必须放模块作用域：AdoptBox 和 Panel 都要用。v0.4.8 把 portFor 写在 AdoptBox
     // 里面，Panel 的 scanModels 却引用了它 —— 语法合法，点一次「扫描本机模型」才在渲染期
@@ -506,7 +550,7 @@ const PANEL_MODULE = {
     function TrimBar({ status }) {
       const trim = status?.trim ?? {}
       if (trim.seen !== true) {
-        return h('div', { style: S.trim }, h('span', { style: S.hint }, '还没有裁剪记录。走一次本地模型请求后这里会显示进→出的字符数。'))
+        return h('div', { style: S.trim }, h('span', { style: S.hint }, '还没有裁剪记录'))
       }
       const savedPct = Number(trim.savedPct) || 0
       const width = Math.max(0, Math.min(100, savedPct))
@@ -640,7 +684,7 @@ const PANEL_MODULE = {
           h('button', { style: S.small, onClick: onCheck, disabled: blocked('check') }, busy === 'check' ? '检测中…' : '重新检测'),
         ),
         list.length === 0
-          ? h('div', { style: S.hint }, 'settings 里还没有 provider。下面填端点导入一个试试。')
+          ? h('div', { style: S.hint }, '还没有 provider')
           : list.map((row, index) =>
               h(
                 'div',
@@ -692,7 +736,7 @@ const PANEL_MODULE = {
                     )
                   : null,
                 h('span', { style: S.grow }),
-                h('span', { style: S.hint }, row.state?.label ?? ''),
+                // 状态在行首 badge 里已经写过，这里不再重复一遍
                 // 本地 provider 一律给「拉起」：灯是灰的（未检测）时也需要这个按钮，
                 // 真点下去也不会重复起进程 —— 服务端会先探测，已经在应答就直接回一句。
                 row.local === true
@@ -818,11 +862,13 @@ const PANEL_MODULE = {
       return h(
         'div',
         { style: { marginTop: 14 } },
-        h('div', { style: { fontWeight: 600, margin: '4px 0' } }, '本机模型 · 一键配置'),
         h(
           'div',
-          { style: S.hint },
-          '列出这台机器上已经下好的模型（.gguf 文件，以及 Ollama 存储里那些叫 sha256-… 的权重）。名字读的是文件里的真名，文件名被改成别的也不要紧。选一个，插件替你起服务、写进 provider、再试跑一次。不用先有端点。',
+          { style: { fontWeight: 600, margin: '4px 0', ...S.head } },
+          '本机模型',
+          h(Info, {
+            text: '这台机器上已经下好的模型（.gguf 文件，以及 Ollama 存储里的权重）。选中一个，插件替你起服务、写进 provider、再试跑一次。',
+          }),
         ),
         h(
           'div',
@@ -836,7 +882,7 @@ const PANEL_MODULE = {
             ? null
             : h(
                 'span',
-                { style: S.hint },
+                { style: { ...S.hint, flex: '1 1 200px', minWidth: 0 } },
                 models.length === 0
                   ? '没找到模型文件。找过：' + (scan.dirs ?? []).join(' / ') +
                     // 「一个都没找到」有两种原因：目录里真没有模型，或者目录根本没读成。
@@ -870,7 +916,8 @@ const PANEL_MODULE = {
                     gap: 4,
                     maxHeight: 260,
                     overflowY: 'auto',
-                    flex: 1,
+                    // 窄面板：名字列挤不下时整列折到标签下面独占一行，而不是被压成一条缝
+                    flex: '1 1 220px',
                     minWidth: 0,
                   },
                 },
@@ -941,15 +988,10 @@ const PANEL_MODULE = {
               ),
             ),
         // [P2-01-2026-11-26] unknown 也要说一句。服务端只对 risky 拦一次确认，
-        // unknown（内存/显存探测全失败，比如没有 nvidia-smi、/proc/meminfo 读不到）
-        // 是直接放行的 —— 这时候面板一声不吭，用户会以为「预检通过」。
-        // 保留放行（探不到不等于装不下），但把「这次没做预检」写在原处。
+        // unknown（内存/显存探测全失败）是直接放行的 —— 这时候一声不吭会让人以为
+        // 「预检通过」。保留放行，但把「没做预检」说出来。
         fit !== undefined && fit.level === 'unknown'
-          ? h(
-              'div',
-              { style: { ...S.hint, margin: '2px 0 6px' } },
-              '没能探测内存/显存，这次不做预检（放行，但装不装得下要你自己看一眼体积）',
-            )
+          ? h('div', { style: { ...S.hint, margin: '2px 0 6px' } }, '未探测到内存/显存，跳过预检')
           : null,
         // 预检结论：只在有话说的时候显示（ok 就不打扰）
         fit === undefined || fit.level === 'ok' || fit.level === 'unknown'
@@ -957,7 +999,7 @@ const PANEL_MODULE = {
           : h(
               'div',
               { style: { ...(heavy ? S.bad : S.hint), margin: '2px 0 6px' } },
-              fit.label + (heavy ? '（真要起就得确认一次；走 mmap 的话只是开头慢，内存可回收）' : ''),
+              fit.label + (heavy ? '。勾选下方确认后仍可启动' : ''),
             ),
         models.length === 0
           ? null
@@ -970,6 +1012,9 @@ const PANEL_MODULE = {
                 disabled: readOnly === true,
                 value: String(form.port),
                 spellCheck: false,
+                'aria-label': '端口',
+                title: '端口',
+                placeholder: '端口',
                 onChange: (event) => setForm((prev) => ({ ...prev, port: event.target.value })),
               }),
               h('input', {
@@ -977,11 +1022,14 @@ const PANEL_MODULE = {
                 disabled: readOnly === true,
                 value: String(form.contextWindow),
                 spellCheck: false,
+                'aria-label': '上下文长度',
+                title: '上下文长度',
+                placeholder: '上下文长度',
                 onChange: (event) => setForm((prev) => ({ ...prev, contextWindow: event.target.value })),
               }),
               h(
                 'label',
-                { style: { ...S.hint, display: 'inline-flex', gap: 6, alignItems: 'center' } },
+                { style: { ...S.hint, ...S.inline } },
                 h('input', {
                   type: 'checkbox',
                   disabled: readOnly === true,
@@ -998,13 +1046,14 @@ const PANEL_MODULE = {
                   style: { ...S.select, maxWidth: 190 },
                   disabled: readOnly === true,
                   value: String(form.loadMode ?? ''),
+                  'aria-label': '加载方式',
                   title: '--load-mode：auto=引擎自己决定，mmap=分页读盘（默认最稳），none=全量进内存',
                   onChange: (event) => setForm((prev) => ({ ...prev, loadMode: event.target.value })),
                 },
                 h('option', { value: '' }, '加载方式：自动'),
-                h('option', { value: 'mmap' }, 'mmap（推荐）'),
-                h('option', { value: 'none' }, 'none（全量进内存）'),
-                h('option', { value: 'mlock' }, 'mlock（锁页）'),
+                h('option', { value: 'mmap' }, 'mmap'),
+                h('option', { value: 'none' }, 'none'),
+                h('option', { value: 'mlock' }, 'mlock'),
                 h('option', { value: 'mmap+mlock' }, 'mmap+mlock'),
               ),
             ),
@@ -1017,7 +1066,7 @@ const PANEL_MODULE = {
               heavy
                 ? h(
                     'label',
-                    { style: { ...S.hint, display: 'inline-flex', gap: 6, alignItems: 'center' } },
+                    { style: { ...S.hint, ...S.inline } },
                     h('input', {
                       type: 'checkbox',
                       disabled: readOnly === true,
@@ -1039,22 +1088,22 @@ const PANEL_MODULE = {
                     (heavy && form.confirmHeavy !== true),
                 },
                 busy === 'adopt'
-                  ? '起服务 + 注册 + 试跑中…（首次加载权重十几秒）'
+                  ? '正在配置…'
                   : heavy && form.confirmHeavy !== true
-                    ? '装不下，先勾上面那行'
+                    ? '装不下，先勾选确认'
                     : '一键配置并试跑',
               ),
               chosen === undefined
                 ? null
-                : h(
-                    'span',
-                    { style: S.hint },
-                    isOllama(chosen)
-                      ? '模型名取 tag：' + labelOf(chosen) + '（走 Ollama 的 11434，不再起一份 llama-server）'
+                : (() => {
+                    // 别名规则较长，收进 info 图标；文件真名仍挂在模型行的 title 上
+                    const aliasText = isOllama(chosen)
+                      ? '走 Ollama 的 11434，模型名取 tag：' + labelOf(chosen)
                       : chosen.readableName !== undefined && chosen.readableName !== chosen.name
-                        ? '别名：' + labelOf(chosen) + '（文件里的真名；端口上报的模型 id 以实际应答为准）'
-                        : '别名取文件名：' + chosen.name.replace(/\.gguf$/i, ''),
-                  ),
+                        ? '文件里的真名：' + labelOf(chosen) + '；实际注册的模型 id 以端口应答为准'
+                        : '模型别名取文件名：' + chosen.name.replace(/\.gguf$/i, '')
+                    return h(Info, { text: aliasText })
+                  })(),
             ),
         result === null
           ? null
@@ -1071,11 +1120,11 @@ const PANEL_MODULE = {
       return h(
         'div',
         { style: { marginTop: 14 } },
-        h('div', { style: { fontWeight: 600, margin: '4px 0' } }, '导入本地模型'),
         h(
           'div',
-          { style: S.hint },
-          '填端点 → 探测出模型 → 选一个 → 导入并试跑。导入会写进 llm-pi-ai 的 providers，之后在「模型」选择器里就能选到。',
+          { style: { fontWeight: 600, margin: '4px 0', ...S.head } },
+          '导入本地模型',
+          h(Info, { text: '先探测端点上的模型，选一个再导入。导入会写进 llm-pi-ai 的 providers，之后在「模型」选择器里就能选到。' }),
         ),
         h(
           'div',
@@ -1087,6 +1136,7 @@ const PANEL_MODULE = {
             value: form.endpoint,
             placeholder: 'http://127.0.0.1:8090',
             spellCheck: false,
+            'aria-label': '端点',
             onChange: (event) => setForm((prev) => ({ ...prev, endpoint: event.target.value, models: [], model: '' })),
           }),
           h('button', { style: S.button, onClick: onProbe, disabled: blocked('probe') }, busy === 'probe' ? '探测中…' : '探测'),
@@ -1102,6 +1152,7 @@ const PANEL_MODULE = {
                   style: S.select,
                   disabled: readOnly === true,
                   value: form.model,
+                  'aria-label': '模型',
                   onChange: (event) => setForm((prev) => ({ ...prev, model: event.target.value })),
                 },
                 h('option', { value: '' }, '选一个（' + models.length + ' 个可用）'),
@@ -1119,11 +1170,12 @@ const PANEL_MODULE = {
             value: form.provider,
             placeholder: '留空自动生成（local-llamacpp-…）',
             spellCheck: false,
+            'aria-label': 'provider id',
             onChange: (event) => setForm((prev) => ({ ...prev, provider: event.target.value })),
           }),
           h(
             'label',
-            { style: { ...S.hint, display: 'inline-flex', gap: 6, alignItems: 'center' } },
+            { style: { ...S.hint, ...S.inline } },
             h('input', {
               type: 'checkbox',
               disabled: readOnly === true,
@@ -1134,7 +1186,7 @@ const PANEL_MODULE = {
           ),
           h(
             'label',
-            { style: { ...S.hint, display: 'inline-flex', gap: 6, alignItems: 'center' } },
+            { style: { ...S.hint, ...S.inline } },
             h('input', {
               type: 'checkbox',
               disabled: readOnly === true,
@@ -1156,7 +1208,7 @@ const PANEL_MODULE = {
             },
             busy === 'import' ? '导入并试跑中…' : '导入并试跑',
           ),
-          h('span', { style: S.hint }, '试跑是发一条「只回一个字：好」的真实请求，量端到端耗时'),
+          h(Info, { text: '试跑会发一条真实请求（只回一个字：好），量出端到端耗时' }),
         ),
         result === null
           ? null
@@ -1985,7 +2037,6 @@ const PANEL_MODULE = {
           'details',
           { style: { marginTop: 16 } },
           h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '高级配置'),
-          h('div', { style: S.hint }, '改动即时生效，不需要重启。这里的东西平时不用动。'),
 
           h('p', { style: S.title }, '开关'),
           ...BOOL_ROWS.map(([key, label]) =>
@@ -2022,12 +2073,13 @@ const PANEL_MODULE = {
           h(
             'div',
             { style: { margin: '10px 0' } },
-            h('div', { style: { color: MUTED } }, '一键拉起命令'),
             h(
               'div',
-              { style: S.hint },
-              '留空 = 按端口自动找（11434 Ollama / 8090 llama.cpp / 8000 vLLM / 1234 LM Studio）。' +
-                '填了就原样执行，例：ollama serve / /opt/homebrew/bin/llama-server -m a.gguf',
+              { style: { color: MUTED, ...S.head } },
+              '一键拉起命令',
+              h(Info, {
+                text: '留空 = 按端口自动找（11434 Ollama / 8090 llama.cpp / 8000 vLLM / 1234 LM Studio）。填了就原样执行，例：ollama serve 或 /opt/homebrew/bin/llama-server -m a.gguf',
+              }),
             ),
             h('input', {
               style: { ...S.input, width: '100%' },
@@ -2044,8 +2096,7 @@ const PANEL_MODULE = {
             h(
               'div',
               { key, style: { margin: '10px 0' } },
-              h('div', { style: { color: MUTED } }, label),
-              h('div', { style: S.hint }, hint),
+              h('div', { style: { color: MUTED, ...S.head } }, label, h(Info, { text: hint })),
               h('textarea', {
                 rows: key === 'keep' || key === 'dropSections' ? 8 : 3,
                 disabled: readOnly,
@@ -2061,8 +2112,12 @@ const PANEL_MODULE = {
           h(
             'div',
             { style: { margin: '10px 0' } },
-            h('div', { style: { color: MUTED } }, '轻量注入正文'),
-            h('div', { style: S.hint }, '留空则用 ~/.dsh/local-llm/light-inject.md，再没有就用内置默认。'),
+            h(
+              'div',
+              { style: { color: MUTED, ...S.head } },
+              '轻量注入正文',
+              h(Info, { text: '留空则用 ~/.dsh/local-llm/light-inject.md，再没有就用内置默认。' }),
+            ),
             h('textarea', {
               rows: 6,
               disabled: readOnly,
@@ -2090,15 +2145,14 @@ const PANEL_MODULE = {
                   provisionRaw: event.target.checked ? prev.provisionRaw : null,
                 })),
             }),
-            h(
-              'span',
-              { style: S.hint },
-              draft.provisionRaw !== null && typeof draft.provisionRaw === 'object'
-                ? '当前是自定义端点配置（' +
-                    String(draft.provisionRaw.endpoint ?? draft.provisionRaw.provider ?? '见 settings') +
-                    '），保存时原样保留'
-                : '探测本地端点并自动注册 provider（已有可用本地 provider 时不覆盖）',
-            ),
+            draft.provisionRaw !== null && typeof draft.provisionRaw === 'object'
+              ? h(
+                  'span',
+                  { style: S.hint },
+                  '自定义配置：' +
+                    String(draft.provisionRaw.endpoint ?? draft.provisionRaw.provider ?? '见 settings'),
+                )
+              : h(Info, { text: '探测本地端点并自动注册 provider（已有可用本地 provider 时不覆盖）' }),
           ),
           // [P2-11-2026-11-26] 三个可选输入：以前对象形态只能手改 cordis.patch.yml。
           // 留空 = 不写这个键（交回自动探测）；三个都空就整体退回 true。

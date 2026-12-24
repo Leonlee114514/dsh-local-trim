@@ -222,7 +222,9 @@ function mount(options) {
   const buttons = []
   // 输入框也收：草稿是否被重载冲掉，只能从「输入框里还是不是我改的那个值」看出来。
   const fields = []
-  const visited = new Set()
+  // 收进 info 图标的补充说明：读屏读 aria-label，鼠标悬停读 title。同一句话两处都要在。
+  const tips = []
+  const visiting = new Set()
 
   const walk = (node) => {
     if (node === null || node === undefined || typeof node === 'boolean') return
@@ -231,8 +233,10 @@ function mount(options) {
     if (node.$$el !== true) return
     const { type, props } = node
     if (typeof type === 'function') {
-      if (visited.has(type)) return
-      visited.add(type)
+      // 递归保护按「当前调用栈」算，不再按整棵树去重：Info 图标这种无状态小组件
+      // 会在同一屏出现很多次，按类型去重只能收到第一个。
+      if (visiting.has(type)) return
+      visiting.add(type)
       const previous = current
       current = type
       bagOf(type).cursor = 0
@@ -241,6 +245,11 @@ function mount(options) {
         out = type(props)
       } finally {
         current = previous
+        visiting.delete(type)
+      }
+      // 自定义组件返回的容器也要看：Info 图标就是 span + role=img + aria-label
+      if (out !== null && typeof out === 'object' && out.type === 'span' && typeof out.props?.['aria-label'] === 'string') {
+        tips.push({ label: out.props['aria-label'], title: out.props.title, role: out.props.role })
       }
       walk(out)
       return
@@ -261,7 +270,8 @@ function mount(options) {
     texts.length = 0
     buttons.length = 0
     fields.length = 0
-    visited.clear()
+    tips.length = 0
+    visiting.clear()
     walk(element(Panel, options.props ?? { subject: SUBJECT }))
     return texts.join(' ')
   }
@@ -283,7 +293,7 @@ function mount(options) {
     timerOwner = null
   }
 
-  return { commit, flushEffects, calls, buttons, fields, texts, dispose }
+  return { commit, flushEffects, calls, buttons, fields, texts, tips, dispose }
 }
 
 let passed = 0
@@ -375,7 +385,11 @@ await ok('扫描后自动选中最大的那个（35B），端口回到 8090', as
   const text = panel.commit()
   // 选中的是 35B 那条，不是 Ollama 那条
   assert.match(text, /Qwen36_35B A3B/)
+  // 别名规则收在 info 图标里：说明文字不再常驻，但读屏 / 悬停仍拿得到
   assert.doesNotMatch(text, /模型名取 tag/)
+  const alias = panel.tips.find((item) => /文件里的真名|模型别名取文件名/.test(item.label))
+  assert.ok(alias !== undefined, '选中普通 gguf 时没有给出别名说明')
+  assert.equal(alias.title, alias.label, 'info 图标的 title 与 aria-label 必须是同一句')
 })
 
 await ok('只扫到 Ollama 模型时，端口跟到 11434 并按 tag 取名', async () => {
@@ -390,8 +404,11 @@ await ok('只扫到 Ollama 模型时，端口跟到 11434 并按 tag 取名', as
   const scan = panel.buttons.find((props) => /扫描/.test(String(props.children)))
   await scan.onClick()
   const text = panel.commit()
-  assert.match(text, /模型名取 tag/)
   assert.match(text, /11434/)
+  assert.doesNotMatch(text, /模型名取 tag/)
+  const tip = panel.tips.find((item) => /模型名取 tag/.test(item.label))
+  assert.ok(tip !== undefined, 'Ollama 条目上缺少 tag 别名说明（info 图标）')
+  assert.equal(tip.title, tip.label)
 })
 
 // ── C1：忙锁按域隔离 ──────────────────────────────────────────────────────

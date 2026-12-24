@@ -22,6 +22,7 @@ import {
   unregisterProvider,
 } from '../lib/provision.js'
 // 测试会调 apply()，把日志写到临时文件，别污染 ~/.dsh/local-llm/local-trim.log。
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 process.env.DSH_LOCAL_TRIM_LOG = process.env.DSH_LOCAL_TRIM_LOG || join(tmpdir(), 'dsh-local-trim.test.log')
@@ -254,6 +255,122 @@ apply(ctxStub, { enabled: true, routes: [], injectText: 'L', selfCheck: false, p
 await new Promise((resolve) => setTimeout(resolve, 300))
 check('已有可用本地 provider 时不写配置', updated === 0, `updated=${updated}`)
 
+// ── 7b. enabled:false：provision 整条链不跑 ───────────────────────────────
+// [P1-1-2026-12-24] 原来只挡 stopped：插件关掉（enabled: false）之后，启动与
+// agent/created 两条路仍会探测端口、写 llm-pi-ai；命中「已有本地 provider」时
+// 还会继续跑自动对账，把用户手写的 provider 按后端实况重写甚至删掉。
+console.log('\n=== 7b. enabled:false 时既不探测也不写配置 ===')
+const logSize = () => {
+  try {
+    return readFileSync(process.env.DSH_LOCAL_TRIM_LOG, 'utf8').length
+  } catch {
+    return 0
+  }
+}
+const logSince = (offset) => {
+  try {
+    return readFileSync(process.env.DSH_LOCAL_TRIM_LOG, 'utf8').slice(offset)
+  } catch {
+    return ''
+  }
+}
+const makeApplyCtx = ({ settings, providers }) => ({
+  logger: { info: () => {} },
+  get: (n) => {
+    if (n === 'tools') return { schemas: () => [], restrict: () => () => {} }
+    if (n === 'settings') return settings
+    if (n === 'llm') return { listConfigurableProviders: () => providers }
+    if (n === 'agents') return { list: () => [] }
+    return undefined
+  },
+  systemPrompt: { assemble: async () => ({ sections: [], contexts: [], tools: [] }) },
+  on: () => () => {},
+  effect: () => {},
+  inject: () => {},
+})
+
+let disabledFetches = 0
+let disabledUpdates = 0
+const disabledSettings = {
+  describe: () => [{ ns: 'llm-pi-ai', revision: 1, value: { providers: {} } }],
+  update: async () => {
+    disabledUpdates += 1
+  },
+}
+const disabledMark = logSize()
+globalThis.fetch = async () => {
+  disabledFetches += 1
+  return jsonResponse({}, 404)
+}
+apply(
+  makeApplyCtx({
+    settings: disabledSettings,
+    providers: [{ provider: 'my-ollama', baseURL: 'http://127.0.0.1:11434/v1' }],
+  }),
+  { enabled: false, routes: [], injectText: 'L', selfCheck: true, provision: true },
+)
+await new Promise((resolve) => setTimeout(resolve, 300))
+check('enabled:false 时一次探测请求都不发', disabledFetches === 0, `fetches=${disabledFetches}`)
+check('enabled:false 时不写 llm-pi-ai', disabledUpdates === 0, `updates=${disabledUpdates}`)
+check(
+  '自检把状态说成「已关闭」而不是「探测中」',
+  /一步到位\s+插件已关闭（enabled: false），不探测也不写配置/.test(logSince(disabledMark)),
+)
+
+// ── 7c. 启动对账默认只报告 ────────────────────────────────────────────────
+// [P1-1-2026-12-24] 原来写死 apply: true：只要探测到一条可达的本地 provider，
+// 就按后端实况重写它的 models，一个模型都不剩时连整条 provider 一起删。而 targets
+// 是「所有被判定为本地的 provider」，包括用户手写的那条。现在默认只报告，
+// 真要写必须显式 provision.reconcileApply: true。
+console.log('\n=== 7c. 启动对账默认只报告，不写配置 ===')
+const declaredProviders = {
+  providers: {
+    'my-ollama': {
+      baseURL: 'http://127.0.0.1:11434/v1',
+      models: [{ id: 'llama3.2:3b' }, { id: 'gone:1' }],
+    },
+  },
+}
+let reconcileUpdates = 0
+const reconcileSettings = {
+  describe: () => [{ ns: 'llm-pi-ai', revision: 1, value: declaredProviders }],
+  update: async () => {
+    reconcileUpdates += 1
+  },
+}
+const reconcileMark = logSize()
+globalThis.fetch = async (url) => (String(url).includes('11434') ? jsonResponse(OLLAMA_BODY) : jsonResponse({}, 404))
+apply(
+  makeApplyCtx({
+    settings: reconcileSettings,
+    providers: [{ provider: 'my-ollama', baseURL: 'http://127.0.0.1:11434/v1' }],
+  }),
+  { enabled: true, routes: [], injectText: 'L', selfCheck: false, provision: true },
+)
+await new Promise((resolve) => setTimeout(resolve, 400))
+const reconcileLog = logSince(reconcileMark)
+check('对账默认不写配置', reconcileUpdates === 0, `updates=${reconcileUpdates}`)
+check('对账明确说「只报告，没写」', /启动对账（只报告，没写）/.test(reconcileLog))
+check('对账明细点名手写 provider 与死模型数', /my-ollama 有 1 个模型后端没有/.test(reconcileLog))
+check('提示里给出显式开关名', /provision\.reconcileApply: true/.test(reconcileLog))
+
+let optInUpdates = 0
+const optInSettings = {
+  describe: () => [{ ns: 'llm-pi-ai', revision: 1, value: declaredProviders }],
+  update: async () => {
+    optInUpdates += 1
+  },
+}
+globalThis.fetch = async (url) => (String(url).includes('11434') ? jsonResponse(OLLAMA_BODY) : jsonResponse({}, 404))
+apply(
+  makeApplyCtx({
+    settings: optInSettings,
+    providers: [{ provider: 'my-ollama', baseURL: 'http://127.0.0.1:11434/v1' }],
+  }),
+  { enabled: true, routes: [], injectText: 'L', selfCheck: false, provision: { reconcileApply: true } },
+)
+await new Promise((resolve) => setTimeout(resolve, 400))
+check('provision.reconcileApply:true 时才真的写', optInUpdates === 1, `updates=${optInUpdates}`)
 
 // ── Ollama /api/show 能力探测 ─────────────────────────────────────────────
 const showCalls = []

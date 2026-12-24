@@ -4,6 +4,70 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.7.0] - 2026-12-24
+
+一句话：**默认只认回环、对账默认只报告、提示词只点名真实存在的工具** —— 三个默认值变了，因为「别人装上之后被静默改坏」比「少省一点」严重得多。
+
+这一版按「插件不只我们自己用」重新过了一遍默认值。下面四条在旧版都是**静默**发生的：不报错、不警告，只是行为和自己以为的不一样。
+
+### 1. 私网 / 局域网不再默认算本地（需要 `detectPrivateNetworks: true`）
+
+- 旧判据把任意 RFC1918 私网、`.local` / `.internal` 后缀、以及**任何单标签主机名**（`litellm-gateway`、`anthropic-proxy`、Docker/K8s 服务名）都当本地。后果不是「没裁到」，而是把别人家的云端网关当成小模型：工具被砍到 15 个、整份系统提示词换成一页纸，请求直接毁掉。
+- 误裁毁请求，漏裁只损失收益，所以默认值取保守的那一边。
+- 分两层：**恒真**＝`localhost` / `127.0.0.0/8` / `::1` / `::` / `host.docker.internal` / `*.localhost`；**需要开关**＝`10/8`、`192.168/16`、`172.16–31/12`、`100.64/10`（CGNAT）、`fc00::/7`、`fe80::/10`、`.local` / `.internal`、单标签名。`169.254/16`（APIPA）永不参与。
+- 面板口径与路由口径用同一个开关。原来 `buildPanelStatus` 单独按 `looksLocalHost` 判断，会出现「面板说本地、路由按云端放行」。
+- 已经在用局域网后端的用户：把 `detectPrivateNetworks: true` 打开，或把这些 provider 写进 `routes`。
+
+### 2. 启动对账默认只报告，不写配置
+
+- 旧版 `reconcileQuietly()` 写死 `reconcilePanel({ apply: true })`：探测到「已有本地 provider」就自动把手写 provider 的 `models` 改掉，全不可用时直接 `unregisterProvider`。和 README 里「不改你已经写好的 provider 配置」是矛盾的。
+- 现在默认只记一行日志（`启动对账（只报告，没写）：…`）并在状态下说清「哪几条跟后端对不上」，配置一个字节不动。要恢复自动清理，显式设 `provision.reconcileApply: true`；`provision.reconcile: false` 连报告都关掉。
+
+### 3. `enabled: false` 真的什么都不做
+
+- `runProvisionOnce` 的早退条件补上 `!enabled()`：关掉插件后，启动与 `agent/created` 都不再探测端口、不再写 `llm-pi-ai`、不再走「已有本地 provider」分支触发对账。
+- `provisionState` 在关掉时直接落在 `disabled`，面板徽章是 muted，不再显示「探测中」。
+
+### 4. 轻量提示词只点名当前 agent 真的有的工具
+
+- `defaultInject` 原来按**配置里的 `keep`** 渲染，会写出当前 agent 根本没有的工具（`working_directory` 在任何官方包里都不存在；`bash` / `pwsh` 在单平台下只有一个）。模型照着调必然失败，表现出来是「这个模型很笨」。
+- 现在按 `visibleNames(agent) ∩ keep` 渲染；拿不到可见集（还没注册工具、或宿主不给）才退回 `keep`。白名单本身不变 —— `tools.restrict` 一直是按实际可见名求交集的，不会授予不存在的工具。
+
+### 数据目录跟随 `DSH_HOME`
+
+- `LIGHT_INJECT_PATH` / `LOG_PATH` 原来写死 `homedir()/.dsh/local-llm`。用 `DSH_HOME` 做隔离环境、多 profile、多实例的场景下全都指错地方（还会互相写同一个日志）。
+- 现在按 `DSH_HOME`（纯空白视为未设）→ `~/.dsh` 解析，与宿主 `dsh-home-paths` 的 `resolveDshHome` 同一个优先级。
+
+### 模型扫描的两个边界
+
+- **时间预算**（默认 4 秒，`maxScanMs` 可调）：条目数封顶挡不住网络盘。README 明确支持 `DSH_LOCAL_MODELS_DIR=\\NAS\share\models`，NAS 上两万次同步 `readdir` / `stat` 足以把宿主主线程钉住十几秒，面板看起来是「点了没反应」，而且没法取消。超时就停并标 `truncated`，不假装扫全了。
+- **目录身份去重**（`dev:ino`）：符号链接循环（`~/models/loop -> ~/models`）靠路径字符串拦不住 —— 每深一层名字都不同，只能一路撞到条目上限。
+
+### 面板窄宽度布局
+
+- 设置页在窄窗口下把 `S.row` 挤成单行：按钮字被拆成竖排（「一 / 键 / 配 / 置」），「保留思考模式」一个字一行，模型列表的名字列只剩一条缝。
+- `S.row` 与 provider 行改为可折行（`flexWrap: 'wrap'` + `rowGap`）；按钮、下拉、复选框说明 `flexShrink: 0` 且 `nowrap`；模型列表列与结果说明给最小基准宽 `flex: 1 1 220px / 200px`，挤不下时折到下一行而不是压扁。
+
+### 面板去掉常驻说明，改用结构 + info 图标
+
+- 常驻的说明段与帮助文字不再占版面：本机模型 / 导入本地模型 / 一键拉起命令 / 五个列表 / 轻量注入正文 / 一步到位等处的补充说明收进 `Info` 图标（内联 SVG 圆 i，`title` 与 `aria-label` 同句、`role="img"`、可聚焦），悬停和读屏都拿得到。
+- provider 行里重复的 `row.state.label` 纯文本去掉（行首 badge 已带同一句，作为 title）；空态压成一句「还没有 provider」。合并风险提示与按钮文案更短（「正在配置…」「装不下，先勾选确认」）。
+- 首次使用仍看得懂点哪里：标题 + 控件自解释；端口 / 上下文 / provider id 这些视觉上只靠标签的输入补了 `aria-label` 与 `placeholder`；危险操作（删除、对账、归并两段式确认）的 title 与按钮文案原样保留。
+- `test/client.mjs`：递归保护改为按调用栈去重，新增采集 `tips`（Info 图标的 aria-label / title），Ollama 别名与普通 gguf 别名的断言改为检查图标说明而不是常驻文本。
+
+### 发布
+
+- 加 `prepublishOnly: npm run verify`：之前「发之前先跑测试」全靠人工记得。
+- README 补 `detectPrivateNetworks`、对账新语义、数据目录跟随 `DSH_HOME`，以及 `engines.dsh` 不满足时宿主是**直接拒绝加载**（`dsh-app-boot` 的 `evaluatePluginCompatibility` 抛错，需要 `dsh plugin allow-version` 显式豁免）而不是警告。
+
+### 测试
+
+- `test/provision.mjs` 新增两组：`enabled: false` 时一次探测请求都不发、配置一次都不写、自检文案说清「不探测也不写」；启动对账默认 `updates === 0` 且日志是「只报告，没写」，`provision.reconcileApply: true` 时才写一次。回退旧代码跑这两组有 6 项失败。
+- `test/config.mjs` 重写：`DSH_HOME` 跟随、`launchTimeout` / `smokeTimeout` / `detectPrivateNetworks` 三个默认值、注入正文与可见工具集对齐。
+- `test/panel.mjs` / `test/autodetect.mjs` 按新默认语义改断言（私网 / CGNAT / ULA / `.local` / 单标签默认不算本地）。
+- `test/launcher.mjs` 新增「时间预算用尽就停」「符号链接循环不往下钻」两条，回退旧代码第一条即失败（收到 3 个而不是 0 个）。
+- `npm run verify` 全量通过。
+
 ## [0.6.10] - 2026-12-24
 
 一句话：**dsh-purge-safe 的原始提示词整段删掉，不再压缩成自己的形状；轻量提示词只由 dsh-local-trim 自己注入。**
