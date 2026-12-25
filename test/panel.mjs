@@ -710,6 +710,20 @@ await ok('thinking=true 时不写 compat', () => {
   assert.equal(text.includes('chatTemplateKwargs'), false)
 })
 
+await ok('探测层给的猜测窗口（guessedContext）不固化进 profile', () => {
+  const parsed = parseImportInput({ endpoint: 'http://127.0.0.1:11434', model: 'qwen3:4b' })
+  const guessed = buildImportProfile(parsed, { contextWindow: 32768, maxTokens: 4096, guessedContext: true })
+  assert.equal(guessed.models[0].contextWindow, undefined)
+  assert.equal(guessed.models[0].maxTokens, 4096)
+  // 显式填的窗口优先，不受猜测标记影响
+  const explicit = parseImportInput({ endpoint: 'http://127.0.0.1:11434', model: 'qwen3:4b', contextWindow: 65536 })
+  const explicitProfile = buildImportProfile(explicit, { contextWindow: 32768, maxTokens: 4096, guessedContext: true })
+  assert.equal(explicitProfile.models[0].contextWindow, 65536)
+  // 真值照写
+  const known = buildImportProfile(parsed, { contextWindow: 40960, maxTokens: 4096, guessedContext: false })
+  assert.equal(known.models[0].contextWindow, 40960)
+})
+
 await ok('summarizeProvider 给面板一行摘要', () => {
   const summary = summarizeProvider('local-x', {
     displayName: '本地',
@@ -1067,6 +1081,49 @@ await ok('思考模式吃掉正文时自动换 reasoning_effort 再试', async (
   assert.equal(bodies[1].reasoning_effort, 'none')
 })
 
+await ok('后端以 400 拒绝 chat_template_kwargs 时自动换 reasoning_effort 再试', async () => {
+  const bodies = []
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body)
+    bodies.push(body)
+    if ('chat_template_kwargs' in body) {
+      return { ok: false, status: 400, text: async () => 'unknown field: chat_template_kwargs' }
+    }
+    if (body.reasoning_effort === 'none') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: '好' }, finish_reason: 'stop' }] }),
+      }
+    }
+    return { ok: false, status: 400, text: async () => 'unexpected body' }
+  }
+  const result = await smokeTest({
+    fetchImpl,
+    baseURL: 'http://127.0.0.1:11434',
+    model: 'qwen3:8b',
+    chatTemplateKwargs: { enable_thinking: false },
+  })
+  assert.equal(result.ok, true, result.error)
+  assert.equal(result.text, '好')
+  assert.equal(result.attempt, 'reasoning_effort')
+  assert.equal(bodies.length, 2)
+  assert.deepEqual(bodies[0].chat_template_kwargs, { enable_thinking: false })
+  assert.equal(bodies[1].reasoning_effort, 'none')
+  // 没带 chatTemplateKwargs 的普通 404 不该被当成参数不认而重试
+  let n404 = 0
+  const r404 = await smokeTest({
+    fetchImpl: async () => {
+      n404 += 1
+      return { ok: false, status: 404, text: async () => 'model not found' }
+    },
+    baseURL: 'http://127.0.0.1:8090',
+    model: 'nope',
+  })
+  assert.equal(r404.ok, false)
+  assert.equal(n404, 1)
+})
+
 await ok('两种写法都空正文时给可执行错误，不算通过', async () => {
   const fetchImpl = async () => ({
     ok: true,
@@ -1313,6 +1370,16 @@ await ok('状态视图：后端标记为 embedding 的声明单列为非对话�
   assert.match(row.state.label, /不支持对话/)
   assert.match(row.models.label, /非对话/)
   assert.equal(status.counts.stale, 1)
+})
+
+await ok('状态视图：本地判定可用路由判据覆盖（与真正裁剪同一口径）', () => {
+  const providers = [{ id: 'routed-remote', profile: { baseURL: 'https://api.example.com/v1', models: [{ id: 'm' }] } }]
+  // 默认纯地址判据会把它当云端；路由/覆盖显式命中时裁剪会管它，面板必须给同一个结论。
+  const plain = buildPanelStatus({ values: {}, providers, online: {} })
+  assert.equal(plain.providers[0].local, false)
+  const routed = buildPanelStatus({ values: {}, providers, online: {}, isLocal: (id) => id === 'routed-remote' })
+  assert.equal(routed.providers[0].local, true)
+  assert.equal(routed.counts.local, 1)
 })
 
 console.log('\n' + passed + ' 项通过')

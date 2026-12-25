@@ -71,6 +71,53 @@ writeFileSync(join(DEEP_MODEL_ROOT, 'gguf', 'family', 'variant', DEEP_MODEL_NAME
 process.env.DSH_LOCAL_MODELS_DIR = DEEP_MODEL_ROOT.replaceAll('\\', '/')
 
 const { apply } = await import('../lib/index.js')
+const { DEFAULT_KV_CACHE_TYPE, DEFAULT_LOCAL_CONTEXT, estimateKvBytes } = await import('../lib/launcher.js')
+
+// 最小但合法的 GGUF v3 元数据文件（只有 KV，无张量），用来验 models 预检的 KV 口径。
+// 关键：模型自带的训练窗口是 262144，而默认启动 -c 只有 65536，预检必须按后者算。
+function makeGgufFixture(meta) {
+  const parts = [Buffer.alloc(24)]
+  parts[0].write('GGUF', 0, 'latin1')
+  parts[0].writeUInt32LE(3, 4)
+  parts[0].writeBigUInt64LE(0n, 8)
+  parts[0].writeBigUInt64LE(BigInt(Object.keys(meta).length), 16)
+  for (const [key, value] of Object.entries(meta)) {
+    const keyBuf = Buffer.from(key, 'utf8')
+    const keyLen = Buffer.alloc(8)
+    keyLen.writeBigUInt64LE(BigInt(keyBuf.length), 0)
+    parts.push(keyLen, keyBuf)
+    if (typeof value === 'string') {
+      const valBuf = Buffer.from(value, 'utf8')
+      const valLen = Buffer.alloc(8)
+      valLen.writeBigUInt64LE(BigInt(valBuf.length), 0)
+      const type = Buffer.alloc(4)
+      type.writeUInt32LE(8, 0)
+      parts.push(type, valLen, valBuf)
+    } else {
+      const type = Buffer.alloc(4)
+      type.writeUInt32LE(4, 0)
+      const valBuf = Buffer.alloc(4)
+      valBuf.writeUInt32LE(value, 0)
+      parts.push(type, valBuf)
+    }
+  }
+  return Buffer.concat(parts)
+}
+
+const FIT_FIXTURE_NAME = 'FitFixture-262k.gguf'
+writeFileSync(
+  join(DEEP_MODEL_ROOT, 'gguf', 'family', 'variant', FIT_FIXTURE_NAME),
+  makeGgufFixture({
+    'general.architecture': 'qwen4',
+    'general.name': 'FitFixture 262k',
+    'general.file_type': 15,
+    'qwen4.context_length': 262144,
+    'qwen4.block_count': 48,
+    'qwen4.embedding_length': 2048,
+    'qwen4.attention.head_count': 16,
+    'qwen4.attention.head_count_kv': 4,
+  }),
+)
 
 let fail = 0
 const check = (label, ok, extra = '') => {
@@ -207,6 +254,7 @@ const webServerStub = {
   },
 }
 
+const extraLlmProviders = []
 const ctxStub = {
   logger: { info: () => {}, warn: () => {}, error: () => {} },
   // index.js 的 bridge 挂载走 ctx.inject(['webServer'], sctx => ... sctx.webServer.register)，
@@ -221,6 +269,7 @@ const ctxStub = {
         listConfigurableProviders: () => [
           { provider: 'local-ollama-qwen3', baseURL: 'http://127.0.0.1:11434/v1' },
           { provider: 'deepseek-eo', baseURL: 'https://api.deepseek.com/v1' },
+          ...extraLlmProviders,
         ],
       }
     }
@@ -236,7 +285,7 @@ const ctxStub = {
   },
 }
 
-apply(ctxStub, {
+const pluginConfig = {
   enabled: true,
   routes: [],
   injectText: 'L',
@@ -245,7 +294,8 @@ apply(ctxStub, {
   // 用例是在几毫秒内连着打同一批重活路由的，默认 800ms 间隔会把它们全挡掉。
   // 节流与 FIFO 排队本身在 test/bridge.mjs 里单独验（那边直接造路由表，能控制并发）。
   bridgeThrottleMs: 0,
-})
+}
+apply(ctxStub, pluginConfig)
 await new Promise((resolve) => setTimeout(resolve, 200))
 
 // ── 假 req/res：直接调 handler ──────────────────────────────────────────
@@ -458,6 +508,19 @@ console.log('\n=== 13. models：列出本机已下好的 gguf ===')
   )
   check('mmproj 被标出来（供前端过滤）', (body.models ?? []).every((item) => typeof item.mmproj === 'boolean'))
   check('models 路由扫到 gguf/家族/变体/权重 第三层子目录', (body.models ?? []).some((item) => item.name === DEEP_MODEL_NAME), (body.models ?? []).map((item) => item.name).join(','))
+  // 预检的 KV 必须按实际启动的 -c 65536 算，而不是按 GGUF 自带的 262144 训练窗口。
+  const fitItem = (body.models ?? []).find((item) => item.name === FIT_FIXTURE_NAME)
+  check('读到了 262k 训练窗口的 fixture', fitItem?.contextLength === 262144, JSON.stringify(fitItem?.contextLength))
+  const expectedKv = estimateKvBytes({
+    blockCount: 48,
+    embeddingLength: 2048,
+    headCount: 16,
+    headCountKv: 4,
+    contextTokens: DEFAULT_LOCAL_CONTEXT,
+    cacheTypeK: DEFAULT_KV_CACHE_TYPE,
+    cacheTypeV: DEFAULT_KV_CACHE_TYPE,
+  })
+  check('预检 KV 按默认 65536 上下文算，不按模型 262144 窗口', fitItem?.fit?.kvBytes === expectedKv, `kv=${fitItem?.fit?.kvBytes} expected=${expectedKv}`)
 }
 
 console.log('\n=== 14. adopt：没选模型文件时直接说清楚 ===')
@@ -996,6 +1059,114 @@ console.log('\n=== 24. 归并：旧 slug 条目胜出时仍迁到通用 id，自
     Object.assign(cur(), snapshot)
     OLLAMA_MODELS.data = OLLAMA_MODELS.data.filter((item) => item.id === OLLAMA_TAG)
     delete OLLAMA_CAPS['gemma4:12b']
+  }
+}
+
+console.log('\n=== 25. import 全链路回归：覆盖不冲刷旧模型、显式窗口、换端点、写入失败 ===')
+{
+  const cur = () => settingsState['llm-pi-ai'].value.providers
+  const snapshot = structuredClone(cur())
+  const oldModels = structuredClone(OLLAMA_MODELS.data)
+  const oldCaps = structuredClone(OLLAMA_CAPS)
+  try {
+    // 隔离出同端点只有 local-ollama 一条，便于确定性命中共用路径。
+    for (const [id, profile] of Object.entries(cur())) {
+      if (String(profile?.baseURL ?? '').includes('127.0.0.1:11434') || id === 'local-ollama') delete cur()[id]
+    }
+    cur()['local-ollama'] = {
+      displayName: 'Ollama',
+      baseURL: 'http://127.0.0.1:11434/v1',
+      models: [{ id: OLLAMA_TAG, contextWindow: 32768, maxTokens: 4096 }],
+    }
+    OLLAMA_MODELS.data.push({ id: 'gemma4:12b' })
+    OLLAMA_CAPS['gemma4:12b'] = ['completion', 'tools']
+
+    // 追加新模型时显式传入的 contextWindow / maxTokens 必须生效（原来被 picked 的猜测值盖掉）。
+    const added = await callRoute('import', {
+      endpoint: 'http://127.0.0.1:11434',
+      model: 'gemma4:12b',
+      contextWindow: 65536,
+      maxTokens: 2222,
+    })
+    check('追加新模型：import 成功', added.body.ok === true, JSON.stringify(added.body.error ?? added.body))
+    const gemmaEntry = cur()['local-ollama'].models.find((m) => m.id === 'gemma4:12b')
+    check('追加新模型：显式 contextWindow 65536 生效', gemmaEntry?.contextWindow === 65536, JSON.stringify(gemmaEntry))
+    check('追加新模型：显式 maxTokens 2222 生效', gemmaEntry?.maxTokens === 2222, JSON.stringify(gemmaEntry))
+    check('追加新模型：旧模型 qwen3:4b 仍在', cur()['local-ollama'].models.some((m) => m.id === OLLAMA_TAG), JSON.stringify(cur()['local-ollama'].models.map((m) => m.id)))
+
+    // 再次导入已经存在的 gemma4:12b，勾 overwrite：不能退化成单模型 profile 冲掉 qwen。
+    const repeated = await callRoute('import', {
+      endpoint: 'http://127.0.0.1:11434',
+      model: 'gemma4:12b',
+      overwrite: true,
+    })
+    check('重复导入 + overwrite：成功', repeated.body.ok === true, JSON.stringify(repeated.body.error ?? repeated.body))
+    check(
+      '重复导入 + overwrite：已有模型 qwen3:4b 没被删掉',
+      cur()['local-ollama'].models.some((m) => m.id === OLLAMA_TAG) &&
+        cur()['local-ollama'].models.find((m) => m.id === 'gemma4:12b')?.contextWindow === 65536,
+      JSON.stringify(cur()['local-ollama'].models),
+    )
+
+    // 显式 provider id 相同但端点换了：overwrite 应把目标端点写进去，而不是追加到旧端点的 profile。
+    cur()['my-swap'] = {
+      baseURL: 'http://127.0.0.1:11434/v1',
+      models: [{ id: OLLAMA_TAG }],
+    }
+    const swapped = await callRoute('import', {
+      endpoint: 'http://127.0.0.1:8090',
+      model: 'local_model',
+      provider: 'my-swap',
+      overwrite: true,
+    })
+    check('同 id 换端点：import 成功', swapped.body.ok === true, JSON.stringify(swapped.body.error ?? swapped.body))
+    check(
+      '同 id 换端点：写回的是新端点 8090 与对应 profile',
+      cur()['my-swap']?.baseURL === 'http://127.0.0.1:8090/v1' && cur()['my-swap']?.models?.some((m) => m.id === 'local_model'),
+      JSON.stringify(cur()['my-swap']),
+    )
+
+    // settings 里没有 llm-pi-ai 条目：registerProvider 返回 registered:false，import 必须失败，不能回 ok:true。
+    const savedNs = settingsState['llm-pi-ai']
+    delete settingsState['llm-pi-ai']
+    const beforeUpdates = updates.length
+    const missingNs = await callRoute('import', { endpoint: 'http://127.0.0.1:8090', model: 'local_model' })
+    settingsState['llm-pi-ai'] = savedNs
+    check('settings 无 llm-pi-ai：ok=false 而不是假成功', missingNs.body.ok === false, JSON.stringify(missingNs.body))
+    check('settings 无 llm-pi-ai：原因点名字段缺失', /找不到 settings 条目|写入 llm-pi-ai 失败/.test(String(missingNs.body.error ?? '')), String(missingNs.body.error))
+    check('settings 无 llm-pi-ai：没有写入、也没有假称注册成功', updates.length === beforeUpdates && missingNs.body.registered === false && missingNs.body.smoke === undefined, JSON.stringify(missingNs.body))
+  } finally {
+    for (const id of ['local-ollama', 'my-swap']) delete cur()[id]
+    Object.assign(cur(), snapshot)
+    OLLAMA_MODELS.data = oldModels
+    for (const key of Object.keys(OLLAMA_CAPS)) delete OLLAMA_CAPS[key]
+    Object.assign(OLLAMA_CAPS, oldCaps)
+    settingsState['llm-pi-ai'] = { revision: settingsState['llm-pi-ai']?.revision ?? 5, value: { providers: cur() } }
+  }
+}
+
+console.log('\n=== 26. 面板本地判定与裁剪路由同口径（autoDetectBaseURL / 名字兜底） ===')
+{
+  const cur = () => settingsState['llm-pi-ai'].value.providers
+  const snapshot = structuredClone(cur())
+  const id = 'office-model'
+  try {
+    cur()[id] = { baseURL: 'http://127.0.0.1:11434/v1', models: [{ id: 'qwen3:4b' }] }
+    extraLlmProviders.push({ provider: id, baseURL: 'http://127.0.0.1:11434/v1' })
+    const on = await callRoute('status', { online: false })
+    check('autoDetectBaseURL 默认：回环地址的 office-model 面板判为本地', on.body.status.providers.find((row) => row.id === id)?.local === true, JSON.stringify(on.body.status.providers.find((row) => row.id === id)))
+    pluginConfig.autoDetectBaseURL = false
+    const off = await callRoute('status', { online: false })
+    const rowOff = off.body.status.providers.find((row) => row.id === id)
+    // 关掉自动识别且名字不带 local 标记：裁剪不会管它，面板也必须跟路由一样判成非本地。
+    check('autoDetectBaseURL=false：面板判为非本地（与 isLocalRoute 一致）', rowOff?.local === false, JSON.stringify(rowOff))
+    check('autoDetectBaseURL=false：本地计数不把它算进去', off.body.status.counts.local === 0 || off.body.status.providers.filter((row) => row.local).every((row) => row.id !== id), JSON.stringify(off.body.status.counts))
+  } finally {
+    delete pluginConfig.autoDetectBaseURL
+    delete cur()[id]
+    const at = extraLlmProviders.findIndex((item) => item.provider === id)
+    if (at >= 0) extraLlmProviders.splice(at, 1)
+    Object.assign(cur(), snapshot)
   }
 }
 

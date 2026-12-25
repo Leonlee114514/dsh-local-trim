@@ -1734,6 +1734,18 @@ const PANEL_MODULE = {
             thinking: form.thinking === true,
             overwrite: form.overwrite === true,
           })
+          // [import-fail-text-2026-12-25] import 的业务失败走 HTTP 200 + ok:false
+          // （校验不过、探测失败、模型名对不上、写入 settings 失败）。原来这里不看
+          // result.ok，一律渲染成「provider 没有改动 + 试跑失败（配置已保存）」——
+          // 用户看到「配置已保存」以为写进去了，实际第一次请求都没发就失败了。
+          if (result.ok !== true) {
+            const lines = ['✗ 导入失败：' + String(result.error ?? result.reason ?? '不知道原因')]
+            if (Array.isArray(result.models) && result.models.length > 0) {
+              lines.push('后端此刻报的模型：' + result.models.join(', '))
+            }
+            setImportResult({ ok: false, text: lines.join('\n') })
+            return
+          }
           const smoke = result.smoke ?? {}
           const head =
             result.registered === true

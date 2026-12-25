@@ -12,8 +12,10 @@ import {
   KNOWN_LAUNCHERS,
   LOAD_MODES,
   checkModelFit,
+  dataDir,
   detectGpuBytes,
   envPathValue,
+  homeDir,
   isProcessAlive,
   mergeEnv,
   normalizeLoadMode,
@@ -141,6 +143,8 @@ await ok('装了 llama.cpp 但没给模型：报「要模型文件」并给出�
   // 找到的可执行文件要出现在提示里，用户才能直接抄
   assert.match(plan.error, /llama-server/)
   assert.match(plan.error, /-m /)
+  // 「没模型」也要说清找过哪些目录，别让人以为插件没扫盘
+  assert.match(plan.error, /找过这些模型目录/)
 })
 
 await ok('没装 llama.cpp：报「没找到」并列出查过的地方', async () => {
@@ -164,6 +168,62 @@ await ok('Windows：便携包 bin 布局与自行编译的 build 输出都在 ll
   assert.match(plan.error, /需要模型文件/)
   assert.ok(plan.tried.includes(portable))
   assert.doesNotMatch(plan.error, /没找到 llama\.cpp/)
+})
+
+await ok('Windows：每个受支持的 llama.cpp 布局单独存在时 planLaunch 都生成完整启动参数', async () => {
+  if (process.platform !== 'win32') return
+  const modelPath = 'C:/models/Heretic-v3-UD-IQ4_XS-00001-of-00002.gguf'
+  const fullCaps = new Set([
+    '--model', '--host', '--port', '--alias', '--n-gpu-layers', '--fit', '--parallel',
+    '--jinja', '--cache-type-k', '--cache-type-v', '--load-mode', '-c', '--n-predict',
+  ])
+  const layouts = [
+    // 便携解压包：根目录下的 bin，或直接摊在包根
+    'AI/llamacpp/bin/llama-server.exe',
+    'AI/llamacpp/llama-server.exe',
+    // 源码编译：MSVC 的 build/bin/Release 与 build/bin
+    'llama.cpp/build/bin/llama-server.exe',
+    'llama.cpp/build/bin/Release/llama-server.exe',
+    'AI/llama.cpp/build/bin/llama-server.exe',
+    'AI/llama.cpp/build/bin/Release/llama-server.exe',
+    'AI/llama.cpp/llama-server.exe',
+  ].map((rel) => homeDir() + '/' + rel)
+  layouts.push(dataDir() + '/llama.cpp/llama-server.exe')
+  const llama = KNOWN_LAUNCHERS.find((item) => item.id === 'llamacpp')
+  const listed = llama.candidates({ exists: () => false, listDir: () => [] })
+  for (const bin of layouts) {
+    assert.ok(
+      listed.some((item) => item.toLowerCase() === bin.toLowerCase()),
+      '候选表缺少布局路径：' + bin,
+    )
+    // 只让这一个二进制存在：去掉候选表里的对应项，这条断言就会失败。
+    const plan = planLaunch({
+      port: 8090,
+      modelPath,
+      caps: fullCaps,
+      existsSync: (target) => target === bin,
+      listDir: () => [],
+    })
+    assert.equal(plan.ok, true, bin + ' 没被识别：' + String(plan.error ?? ''))
+    assert.equal(plan.command, bin)
+    assert.equal(plan.source, 'discovered')
+    assert.equal(plan.args[plan.args.indexOf('-m') + 1], modelPath)
+    assert.equal(plan.args[plan.args.indexOf('--port') + 1], '8090')
+    assert.equal(plan.args[plan.args.indexOf('--alias') + 1], 'Heretic-v3-UD-IQ4_XS-00001-of-00002')
+    assert.equal(plan.args[plan.args.indexOf('--cache-type-k') + 1], 'q8_0')
+    assert.equal(plan.args[plan.args.indexOf('--cache-type-v') + 1], 'q8_0')
+    assert.equal(plan.args[plan.args.indexOf('-c') + 1], '65536')
+    assert.equal(plan.args[plan.args.indexOf('--n-predict') + 1], '8192')
+  }
+})
+
+await ok('找不到的文案说明「不等于没装」，并带环境变量覆盖与完整已查清单', async () => {
+  const plan = planLaunch({ port: 8090, existsSync: () => false, listDir: () => [] })
+  assert.equal(plan.ok, false)
+  assert.match(plan.error, /不等于没装/)
+  assert.match(plan.error, /LLAMA_SERVER_BIN/)
+  assert.match(plan.error, /已查：/)
+  assert.ok(Array.isArray(plan.tried) && plan.tried.length >= 2)
 })
 
 await ok('不认识的端口给出可执行的下一步', async () => {
@@ -209,7 +269,9 @@ await ok('runDetached 传参与环境正确且不等待退出', async () => {
   assert.equal(pathKeyOf(captured.options.env), expectedPathValue(process.env), '宿主 PATH 没传下去')
   // 而且只能有一个 PATH 键 —— 双键会让 Node 在 Windows 上认错那个，子进程直接 ENOENT。
   assert.equal(countPathKeys(captured.options.env), 1, 'PATH 出现大小写变体双键')
-  assert.equal(variantsOf(captured.options.env), expectedVariants(process.env))
+  // 宿主环境自己可能带大小写重复的键（本机 2026-12-25 实测：NO_PROXY/no_proxy 等三对），
+  // mergeEnv 的职责就是收敛成一个；子进程里不该再有任何大小写变体双键。
+  assert.equal(variantsOf(captured.options.env), 0, '子进程环境里有大小写变体双键')
 })
 
 await ok('mergeEnv：大小写变体只留后写的那个', async () => {
@@ -433,6 +495,21 @@ await ok('扫本机 gguf：跳过 mmproj、按大小降序', async () => {
   assert.equal(list[0].name, 'big.gguf')
   assert.equal(list[1].name, 'small.gguf')
   assert.equal(list.find((item) => item.name === 'vision.mmproj.gguf').mmproj, true)
+})
+
+await ok('扫本机 gguf：mmproj-BF16.gguf 这种官方投影命名，不读元数据也标为 mmproj', async () => {
+  const tree = { '/mm': ['mmproj-BF16.gguf', 'main.gguf'] }
+  const list = scanLocalModels({
+    dirs: ['/mm'],
+    depth: 1,
+    ggufMeta: false,
+    exists: (target) => target === '/mm' || tree[target] !== undefined,
+    listDir: (dir) => tree[dir] ?? [],
+    statIsDir: (target) => tree[target] !== undefined,
+    statSize: (target) => (target.includes('main') ? 900 : 100),
+  })
+  assert.equal(list.find((item) => item.name === 'mmproj-BF16.gguf')?.mmproj, true)
+  assert.equal(list.find((item) => item.name === 'main.gguf')?.mmproj, false)
 })
 
 await ok('扫本机 gguf：指定 modelPath 就用它，不再去目录里猜', async () => {

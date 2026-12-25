@@ -24,10 +24,12 @@ import {
   localModelDirs,
   modelRoots,
   normalizeLoadMode,
+  ollamaModelRoots,
   parseHelpFlags,
   planLaunch,
   probeHelpCaps,
   toSlash,
+  whichOnPath,
 } from '../lib/launcher.js'
 
 let passed = 0
@@ -188,6 +190,115 @@ await ok('localModelDirs：尊重 DSH_LOCAL_MODELS_DIR', async () => {
       true,
     )
   })
+})
+
+await ok('modelRoots：DSH_LOCAL_MODELS_DIR 里的 ~ 展开成真实目录，平铺权重能被扫到', async () => {
+  const expanded = joinPath(homeDir(), 'probe-tilde-models')
+  await withEnv({ DSH_LOCAL_MODELS_DIR: '~/probe-tilde-models' }, async () => {
+    const roots = modelRoots()
+    assert.equal(roots[0], expanded)
+    assert.equal(roots.some((dir) => dir.includes('~')), false, 'roots 里不该残留字面量 ~：' + roots.join(', '))
+    const dirs = localModelDirs()
+    assert.equal(dirs.includes(expanded), true, '摊平的权重目录必须用展开后的路径')
+    assert.equal(dirs.includes('~/probe-tilde-models'), false)
+    assert.equal(dirs.includes(expanded + '/files'), true)
+  })
+})
+
+await ok('ollamaModelRoots：OLLAMA_MODELS 里的 ~ 同样展开', async () => {
+  const expanded = joinPath(homeDir(), 'probe-tilde-ollama')
+  const roots = ollamaModelRoots({
+    env: { OLLAMA_MODELS: '~/probe-tilde-ollama' },
+    exists: (target) => target === expanded || target === expanded + '/manifests',
+    listDir: () => [],
+  })
+  assert.equal(roots[0], expanded)
+})
+
+await ok('llamaCppAutoArgs：多层权重目录（gguf/<家族>/<变体>/<分片>）里找得到最大主模型', async () => {
+  const root = joinPath(homeDir(), 'probe-nested-models')
+  const level1 = root + '/gguf'
+  const level2 = level1 + '/qwen4-35b-a3b'
+  const level3 = level2 + '/Heretic-v3-UD-IQ4_XS'
+  const first = 'Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-IQ4_XS-00001-of-00002.gguf'
+  const second = 'Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-IQ4_XS-00002-of-00002.gguf'
+  const tree = {
+    [root]: ['gguf', 'ollama'],
+    [level1]: ['qwen4-35b-a3b'],
+    [level2]: ['Heretic-v3-UD-IQ4_XS'],
+    [level3]: [first, second, 'mmproj-BF16.gguf'],
+  }
+  const caps = new Set([
+    '--model', '--host', '--port', '--alias', '--n-gpu-layers', '--fit', '--parallel',
+    '--jinja', '--cache-type-k', '--cache-type-v', '--load-mode', '-c', '--n-predict',
+  ])
+  const auto = llamaCppAutoArgs({
+    dirs: [root],
+    listDir: (dir) => tree[dir] ?? [],
+    statIsDir: (path) => (Object.prototype.hasOwnProperty.call(tree, path) ? true : null),
+    statSize: (path) =>
+      path.endsWith(first) ? 19 * 1024 ** 3 : path.endsWith(second) ? 10 * 1024 ** 3 : 1024 ** 3,
+    caps,
+    port: 8090,
+  })
+  assert.equal(auto.ok, true, String(auto.reason ?? ''))
+  assert.equal(auto.model, level3 + '/' + first)
+  assert.equal(auto.args[auto.args.indexOf('-m') + 1], level3 + '/' + first)
+  assert.equal(auto.args[auto.args.indexOf('--port') + 1], '8090')
+  assert.equal(auto.args[auto.args.indexOf('--alias') + 1], 'Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-IQ4_XS-00001-of-00002')
+  assert.equal(auto.args[auto.args.indexOf('--cache-type-k') + 1], 'q8_0')
+  assert.equal(auto.args[auto.args.indexOf('--cache-type-v') + 1], 'q8_0')
+  assert.equal(auto.args[auto.args.indexOf('-c') + 1], '65536')
+  assert.equal(auto.args[auto.args.indexOf('--n-predict') + 1], '8192')
+})
+
+await ok('llamaCppAutoArgs：目录里只有 mmproj-BF16.gguf 这类投影命名时算没有模型', async () => {
+  const root = joinPath(homeDir(), 'probe-mmproj-only')
+  const auto = llamaCppAutoArgs({
+    dirs: [root],
+    listDir: (dir) => (dir === root ? ['mmproj-BF16.gguf', 'local_model.mmproj.gguf'] : []),
+    statSize: () => 1024,
+    caps: new Set(['--fit', '--cache-type-k', '-c', '--n-predict']),
+    port: 8090,
+  })
+  assert.equal(auto.ok, false)
+  assert.equal(auto.reason, 'no-model')
+})
+
+await ok('candidates：显式 *_BIN 的空白/成对引号/~ 规范化，Windows 上路径变体去重', async () => {
+  await withEnv({ VLLM_BIN: '  "~/my vllm/bin/vllm"  ' }, async () => {
+    const list = KNOWN_LAUNCHERS.find((item) => item.id === 'vllm').candidates({})
+    assert.equal(list[0], joinPath(homeDir(), 'my vllm/bin/vllm'))
+  })
+  if (process.platform === 'win32') {
+    const bin = joinPath(homeDir(), 'AI/llamacpp/bin/llama-server.exe')
+    await withEnv({ LLAMA_SERVER_BIN: '~/AI/llamacpp/bin/llama-server.exe' }, async () => {
+      const list = KNOWN_LAUNCHERS.find((item) => item.id === 'llamacpp').candidates({ exists: () => false, listDir: () => [] })
+      const hits = list.filter((item) => item.toLowerCase().replaceAll('\\', '/') === bin.toLowerCase())
+      assert.equal(hits.length, 1, '~ 展开后应与内建候选去重：' + list.join(', '))
+    })
+    await withEnv({ LLAMA_SERVER_BIN: '"' + bin.replaceAll('/', '\\').toUpperCase() + '"' }, async () => {
+      const list = KNOWN_LAUNCHERS.find((item) => item.id === 'llamacpp').candidates({ exists: () => false, listDir: () => [] })
+      const hits = list.filter((item) => item.toLowerCase().replaceAll('\\', '/') === bin.toLowerCase())
+      assert.equal(hits.length, 1, '带引号/反斜杠/大写变体应去重：' + list.join(', '))
+    })
+  }
+})
+
+await ok('whichOnPath：Windows 带引号的 PATH 项能命中；POSIX 空项按当前目录处理', async () => {
+  if (process.platform === 'win32') {
+    const dir = 'C:\\Program Files\\Fake Tool\\bin'
+    const want = dir + '\\llama-server.exe'
+    await withEnv({ PATH: '"' + dir + '";C:\\no-such-dir' }, async () => {
+      const hit = whichOnPath('llama-server', (target) => target === want)
+      assert.equal(hit, want)
+    })
+  } else {
+    await withEnv({ PATH: '/no-such-dir::/also-no-such' }, async () => {
+      const hit = whichOnPath('llama-server', (target) => target === './llama-server')
+      assert.equal(hit, './llama-server')
+    })
+  }
 })
 
 await ok('目录约定排在通用位置之后（别让私人习惯压过标准布局）', async () => {

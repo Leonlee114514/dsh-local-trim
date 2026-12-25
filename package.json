@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-trim",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "为本地小模型裁剪出的一套轻量harness：只对本地 provider 收窄工具集、提示词段落与工具 schema，让 16K-64K 的上下文窗口装得下。首次运行自动注册 llama.cpp / Ollama / vLLM / LM Studio，附带控制面板用于扫描权重、拉起后端、查看裁剪收益。云端 provider 保持隔离原封不动。",
   "type": "module",
   "main": "lib/index.js",
@@ -62,7 +62,7 @@
   },
   "scripts": {
     "test": "npm run test:unit && npm run test:portable && npm run test:sim && npm run test:host",
-    "test:unit": "node test/launcher.mjs && node test/portable.mjs && node test/panel.mjs && node test/legacy.mjs && node test/client.mjs && node test/client-host.mjs && node test/publish.mjs && node test/selfcheck.mjs && node test/provision.mjs && node test/autodetect.mjs && node test/stranger.mjs && node test/bridge.mjs && node test/compat.mjs && node test/complete.mjs && node test/config.mjs && node test/hostnames.mjs",
+    "test:unit": "node test/launcher.mjs && node test/portable.mjs && node test/panel.mjs && node test/legacy.mjs && node test/client.mjs && node test/client-host.mjs && node test/publish.mjs && node test/selfcheck.mjs && node test/provision.mjs && node test/autodetect.mjs && node test/stranger.mjs && node test/bridge.mjs && node test/compat.mjs && node test/complete.mjs && node test/config.mjs && node test/hostnames.mjs && node test/route-override.mjs",
     "test:host": "node test/panel-host.mjs",
     "check": "node --check lib/index.js && node --check lib/launcher.js && node --check lib/bridge.js && node --check lib/config.js && node --check lib/defaults.js && node --check lib/status.js && node --check lib/import-model.js && node --check lib/provision.js && node --check client.js && node --check test/client.mjs && node --check test/client-host.mjs && node --check test/publish.mjs && node --check test/platform-sim.mjs && node --check test/fake-platform.mjs && node --check test/run-sim.mjs && node --check test/stranger.mjs && node --check test/legacy.mjs && node --check test/launcher.mjs && node --check test/portable.mjs && node --check test/panel.mjs && node --check test/panel-host.mjs && node --check test/selfcheck.mjs && node --check test/autodetect.mjs && node --check test/provision.mjs && node --check test/bridge.mjs && node --check test/compat.mjs && node --check test/complete.mjs && node --check test/config.mjs && node --check test/hostnames.mjs",
     "verify": "npm run check && npm test",
