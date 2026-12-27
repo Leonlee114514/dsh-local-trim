@@ -300,6 +300,85 @@ console.log('\n=== 场景 4：0.2.2 语义（宿主把 complete 标志弄丢）=
   check('0.2.2 上云端不受影响', String(cloudOut.sections?.[0]?.text ?? '') === BIG, `${String(cloudOut.sections?.[0]?.text ?? '').length} 字符`)
 }
 
+// ── 场景 5：没有完整段，普通大段被删 —— 写进会话的系统消息也必须是裁过的 ──────
+//
+// 红测历史（2026-12-27 现场）：本地会话 `session-7143d07e` 日志写着
+// `正文 39139→5151 字符（丢 33988）`，而落盘的系统消息仍是 19 块 / 39139 字符，
+// 其中 `dsh-purge-safe:system-head` 32364、`dshpg-capabilities` 1624 —— 正好是
+// 「丢」的那 33988。原因是旧实现只在 `completeSection !== undefined` 时才包
+// `systemUpdates`，走删段分支的普通段只从 `sections` 里消失，宿主那条在瀑布之前
+// 算好的系统消息里原文没人动。面板说裁了，模型照收原文。
+console.log('\n=== 场景 5：无完整段，被删的段不能留在 systemUpdates 里 ===')
+{
+  delete globalThis.__dshPurgeHungPrompt
+  const HEAD = 'PURGE SYSTEM HEAD LINE. '.repeat(1300).trim() // ≈ 32K 字符
+  const CAP = 'CAPABILITIES ROW. '.repeat(95).trim()
+  const sections = [
+    { name: 'dsh-purge-safe:system-head', order: -100001, text: HEAD, interpolate: false },
+    { name: 'harness:identity', order: 0, text: 'IDENTITY '.repeat(200) },
+    { name: 'dshpg-capabilities', order: 9000, text: CAP },
+  ]
+  const host = makeHost(sections, [])
+  const ctx = makeCtx(host.prompt, TOOLS)
+  const agent = agentFor('local-qwen')
+  host.setAgent(agent)
+  apply(ctx, {
+    enabled: true,
+    routes: ['local-qwen'],
+    injectText: 'LIGHT BODY ONLY',
+    schemaTrim: false,
+    selfCheck: false,
+    provision: false,
+  })
+
+  const out = await host.prompt.assemble({ agent, scope: agent })
+  const names = out.sections.map((section) => section.name)
+  check('装配里没有 dsh-purge-safe:system-head', !names.includes('dsh-purge-safe:system-head'))
+  check('装配里没有 dshpg-capabilities', !names.includes('dshpg-capabilities'))
+
+  const updates = out.systemUpdates(false)
+  const updateText = (updates ?? [])
+    .flatMap((u) => (u?.message?.content ?? []).map((b) => String(b?.text ?? '')))
+    .join('\n')
+  check('写进会话的系统消息里没有 32K 原文', !updateText.includes('PURGE SYSTEM HEAD LINE. '.repeat(20)), `${updateText.length} 字符`)
+  check('写进会话的系统消息里没有 capabilities 段', !updateText.includes('CAPABILITIES ROW. '.repeat(20)))
+  check('注入正文进了写进会话的系统消息', updateText.includes('LIGHT BODY ONLY'))
+  // 极简默认下 harness:identity 不是「没被裁的段」：除 light-inject 外的系统段全部不发。
+  check('无关身份段也随极简模式从落盘消息里移除', !updateText.includes('IDENTITY '.repeat(20)))
+  check('落盘系统消息只剩轻量正文（token 数很小）', updateText.trim().length < 200, `${updateText.length} 字符`)
+}
+
+// ── 场景 6：最终 tools 广告面也吃 keep 白名单（scoped 工具绕过 tools.restrict 的补救）──
+console.log('\n=== 场景 6：tools 白名单在接管层过滤 scoped 泄漏 ===')
+{
+  delete globalThis.__dshPurgeHungPrompt
+  const sections = [{ name: 'harness:identity', order: 0, text: 'IDENTITY' }]
+  const advertised = [
+    { name: 'read', description: 'read file', parameters: { type: 'object', properties: {} } },
+    { name: 'bash', description: 'run shell', parameters: { type: 'object', properties: {} } },
+    { name: 'cua_run_code', description: 'SCOPED LEAK', parameters: { type: 'object', properties: {} } },
+    { name: 'terminal_open', description: 'terminal', parameters: { type: 'object', properties: {} } },
+  ]
+  const host = makeHost(sections, advertised)
+  const ctx = makeCtx(host.prompt, TOOLS)
+  const agent = agentFor('local-qwen')
+  host.setAgent(agent)
+  apply(ctx, {
+    enabled: true,
+    routes: ['local-qwen'],
+    keep: ['read', 'bash'],
+    injectText: 'LIGHT ONLY',
+    schemaTrim: false,
+    selfCheck: false,
+    provision: false,
+  })
+  const out = await host.prompt.assemble({ agent, scope: agent })
+  const names = (out.tools ?? []).map((t) => t.name)
+  check('只广告 keep 里的工具', names.length === 2 && names.includes('read') && names.includes('bash'), JSON.stringify(names))
+  check('scoped 的 cua_run_code 不再泄漏进请求头', !names.includes('cua_run_code'), JSON.stringify(names))
+  check('terminal_open 不在白名单也不广告', !names.includes('terminal_open'), JSON.stringify(names))
+}
+
 if (fail > 0) {
   console.log(`\n=== 完整段语义：${fail} 处不合格 ===`)
   process.exitCode = 1

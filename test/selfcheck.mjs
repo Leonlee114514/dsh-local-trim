@@ -213,7 +213,11 @@ async function scenario(withPurge, guardSymbol = ASSEMBLE_GUARD) {
   const tools = makeTools()
   const prompt = {}
   // 原生 assemble(context)：只收一个参数，内部组装出 assembly
-  const nativeAssemble = async (_context) => ({ sections: mkSections(withPurge), contexts: [], tools: [] })
+  const nativeAssemble = async (_context) => ({
+    sections: mkSections(withPurge),
+    contexts: [{ name: 'working-directory', text: 'C:/somewhere' }, { name: 'mnemon:memory-view', text: 'memory' }],
+    tools: [],
+  })
   let purge
   if (withPurge) {
     purge = installPurgeGuard(prompt, nativeAssemble, guardSymbol)
@@ -273,7 +277,10 @@ async function scenario(withPurge, guardSymbol = ASSEMBLE_GUARD) {
   const expectedInjectName = withPurge ? 'dsh-purge' : 'local-trim:inject'
   const injectSection = out.sections.find((s) => s.name === expectedInjectName)
   check('大段被丢', !keptNames.includes('tool:mindmap') && !keptNames.includes('free-search:engines'))
-  check('保留 tool:read / tool:bash', keptNames.includes('tool:read') && keptNames.includes('tool:bash'))
+  // 极简默认：本地系统提示只剩注入段，工具说明 / 身份 / 运行时段一律不发给模型。
+  check('只留注入段（其余 section 全丢）', keptNames.length === 1 && keptNames[0] === expectedInjectName, `段名=${JSON.stringify(keptNames)}`)
+  check('tool:read / tool:bash 等工具说明段已丢', !keptNames.includes('tool:read') && !keptNames.includes('tool:bash') && !keptNames.includes('harness:identity'))
+  check('assembly.contexts 全丢（只留 time/runtime 消息通道）', Array.isArray(out.contexts) && out.contexts.length === 0, `len=${out.contexts?.length}`)
   check(
     `注入段用了 ${expectedInjectName}`,
     Boolean(injectSection),

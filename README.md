@@ -10,9 +10,10 @@ DSH 的默认设定是按云端大模型配的：几十个工具、上万字系�
 
 | 面 | 做什么 | 实现 |
 |---|---|---|
-| 工具面 | 只留白名单里的工具（默认 15 个核心工具） | `tools.restrict({ allow })`，allow = 实际可见名 ∩ 白名单 |
-| 提示词面 | 丢掉本地用不上的段落（goal / ralph / mindmap / 图像生成 …） | `system-prompt/assemble` 按段名过滤 `sections` / `contexts` |
-| 注入面 | 整份系统提示词换成一页纸 | 替换注入段正文，保留头 80 / 尾 96 字符 |
+| 工具面 | 只留白名单里的原生工具（通用默认 15 个；本地编码推荐 10 个） | `tools.restrict({ allow })` 收窄可见工具，接管层再按 `keep` 过滤最终广告面（连绕过 `restrict` 的 scoped 工具如 `cua_run_code` 也不漏） |
+| 提示词面 | 默认极简：本地系统提示只留 light-inject，其余段落与 `assembly.contexts` 全不发；`minimalPrompt: false` 可退回按名单选择性裁剪 | `system-prompt/assemble` 瀑布 + 最外层接管，连已写进会话的 `systemUpdates` 也同步改写 |
+| 注入面 | 把原 30K+ 系统注入换成一页轻量正文（本机是 220 字符工程纪律） | 原地替换注入段；装了 dsh-purge 时保留它校验用的头 80 / 尾 96 字符 |
+| 背景上下文 | 自动注入只放行 `time-context` / `runtime-context` | `agent/pre-step` 按 `source.kind` 白名单过滤；真实对话、工具协议与事件通知照常保留 |
 | schema 面 | 截短工具描述与参数说明 | 递归截 `description`，`type` / `properties` / `required` 不动 |
 
 云端 provider 一个字节都不改：未命中路由时 `release(agent)` 撤销全部限制，`restrict` 调用次数为 0，装配阶段直接返回下游结果（同一对象引用）。本地与云端交替使用互不影响。
@@ -37,7 +38,7 @@ llama.cpp / Ollama / vLLM / LM Studio，本机或局域网都行。端点探测�
 
 ```bash
 dsh plugin add dsh-local-trim
-dsh plugin add dsh-local-trim@0.7.0   # 钉版本
+dsh plugin add dsh-local-trim@0.8.0   # 钉版本
 ```
 
 ### 2. 从 GitHub 装（需要机器上有 git）
@@ -231,6 +232,7 @@ plugins:
       enabled: true
       routes: []                  # [] = 自动识别
       promptTrim: true            # 提示词面 + 注入面
+      minimalPrompt: true         # 极简：本地只发 light-inject，其余系统段 / assembly.contexts 全不发
       schemaTrim: true            # schema 面
       provision: true             # 一步到位：探端点并写 provider（对象形态见下）
       autoDetectBaseURL: true
@@ -259,12 +261,51 @@ plugins:
                      dsh-ops:repository-tooling:mode-ptc,
                      dsh-ops:repository-tooling:mode-cordis]
       dropContexts: [mnemon:memory-view, mnemon:runtime-memory]
+      keepInjectedKinds: [time-context, runtime-context]  # 本地只自动注入这两种上下文
 ```
 
 两个注意点：
 
-- `keep` 只写**全局工具名**。带上插件命名空间的 scoped 名会让 `tools.restrict` 整批失败。
+- `keep` 只写**全局工具名**。带上插件命名空间的 scoped 名会让 `tools.restrict` 整批失败。最终广告给模型的 `tools` 还会按 `keep` 再过滤一次：scoped 注册的工具（实测 `cua_run_code`）不遵守 `tools.restrict`，只靠宿主限制会漏进请求头。
 - `toolDescLimit` / `toolParamDescLimit` 再往下截会留下半句话，反而降低调用正确率；140 / 90 是实测的平衡点，`0` 表示不截断。
+
+### 极简本地暴露面（默认开启）
+
+本地 provider 默认只让模型看到三样东西，其余全部不进请求：
+
+1. **系统提示**：只有 light-inject 正文。`harness:identity`、`tool:*` 说明、运行时事实、技能/插件说明、`contexts` 一律不发。
+2. **工具**：只下发 `keep` 白名单里、宿主实际提供的原生工具 schema。工具调用与结果当然照常往返。
+3. **自动注入上下文**：只放行 `time-context` 与 `runtime-context`（见下节白名单）。
+
+真实用户消息、工具调用/结果、事件通知、子代理回报等属于运行协议，不是可裁的背景注入，照常保留。
+
+推荐给本地编码模型的精简 `keep`（10 个，够读写、检索、执行、收后台任务）：
+
+```yaml
+minimalPrompt: true
+keep: [bash, pwsh, read, write, edit, glob, grep, job_output, job_list, job_kill]
+keepInjectedKinds: [time-context, runtime-context]
+```
+
+想保留 DSH 原来的工具说明 / 运行时说明，设 `minimalPrompt: false`；非本地的显式 `routeOverrides`（例如豆包）没写 `minimalPrompt` 时维持旧行为，不会被极简默认误伤。
+
+### 自动注入上下文白名单（默认开启）
+
+`dropContexts` 只管 `system-prompt/assemble` 的 `contexts`。`AGENTS.md`、技能目录、记忆插件快照、调试插件的观察消息等都是独立的 `user/message`，来源写在 `source.kind` 上。本地裁剪默认采用**白名单**：只自动注入 `time-context` 和 `runtime-context`，其他任何来源（含未知插件自造的 kind）都不会写入会话、不会发给模型。
+
+```yaml
+keepInjectedKinds: [time-context, runtime-context]   # 默认值
+# 想额外放行某个插件的来源：
+# keepInjectedKinds: [time-context, runtime-context, my-plugin]
+# 想彻底关掉白名单、全部放行：
+# keepInjectedKinds: ['*']
+```
+
+- 只作用于本地 provider；未在 `routeOverrides` 里显式配置的云端 provider 完全不受影响。
+- `routeOverrides[provider].keepInjectedKinds` 可按 provider 覆盖；非本地的显式 override 只有自己写了这个字段才会启用白名单。
+- **始终保留**的真实交互消息：真实用户输入（`user`）、事件通知（`form: notice`）、agent 间通信（`form: relay`）、显式技能调用（`skill-invocation`）、引用会话（`session-reference`）、子代理回报、审批/回退以及 PTC 控制提醒。它们不属于「自动注入的背景上下文」，被裁剪会直接坏功能。
+- 名单里写错名字只是不命中，不会报错；`enabled` 或 `promptTrim` 关闭时整项不生效。
+- 删掉的是「不写入会话」的注入：旧会话日志里已经写入的历史消息不会被追溯删除。
 
 ### 换成自己的轻量注入
 

@@ -380,6 +380,7 @@ const PANEL_MODULE = {
       // 局域网主机名只是「大概在我局域网里」，公司网与 VPN 上常挂着别人家的云端网关。
       ['detectPrivateNetworks', '私网 IP / 局域网主机名也算本地', false],
       ['promptTrim', '裁剪系统提示词', true],
+      ['minimalPrompt', '极简系统提示：本地只留 light-inject（其余系统段/context 全不发）', true],
       ['schemaTrim', '瘦身工具 schema', true],
       ['selfCheck', '启动时打印自检', false],
       ['debugWrap', '包装器体积日志', false],
@@ -399,9 +400,12 @@ const PANEL_MODULE = {
     const LIST_ROWS = [
       ['routes', '生效路由', '留空 = 自动识别本地端点；写名字（每行一个）就只认这些 provider。'],
       // [P2-09-2026-11-26] 清空**不是**「一个都不保留」——服务端会回落 DEFAULT_KEEP。
-      ['keep', '保留的工具', '每行一个全局工具名。留空 = 用内置默认白名单（不是不保留）；scoped 注册的工具（如 ops_glob）不受这里影响。'],
+      ['keep', '保留的工具', '每行一个全局工具名。留空 = 用内置默认白名单（不是不保留）；最终广告面也只留这里命中的工具，scoped 注册的工具同样会被过滤。'],
       ['dropSections', '丢弃的提示词段', '每行一个 section 名，名字对不上会被静默忽略。'],
       ['dropContexts', '丢弃的 context', '每行一个 context 名。'],
+      // 第四项是「宿主没给这个字段时」的默认值，必须与 lib/defaults.js 的 DEFAULT_KEEP_INJECTED_KINDS 一致；
+      // 否则老宿主缺字段时面板一保存就把默认白名单写成空列表。
+      ['keepInjectedKinds', '允许的注入上下文', '每行一个 source.kind。默认只放行 time-context 与 runtime-context，其他插件的自动注入默认不加载；写 * 表示全部放行。真实用户消息、事件通知与 agent 间 relay 始终保留。', ['time-context', 'runtime-context']],
       // 内建的模型目录覆盖各平台常规位置；这里只补「我把 gguf 放在别处」。
       ['modelDirs', '额外模型目录', '每行一个目录，支持 ~。内建目录（~/models、~/llama.cpp/models…）已经包含，不用重复。'],
     ]
@@ -427,7 +431,7 @@ const PANEL_MODULE = {
           BOOL_ROWS.map(([key, , fallback]) => [key, source[key] === undefined ? fallback === true : source[key] !== false]),
         ),
         numbers: Object.fromEntries(NUM_ROWS.map(([key]) => [key, source[key]])),
-        lists: Object.fromEntries(LIST_ROWS.map(([key]) => [key, toLines(source[key])])),
+        lists: Object.fromEntries(LIST_ROWS.map(([key, , , fallback]) => [key, toLines(source[key] === undefined ? fallback : source[key])])),
         injectText: String(source.injectText ?? ''),
         launchCommand: String(source.launchCommand ?? ''),
         // [P0-B-2026-11-25] provision 是三态：true / false / { endpoint, provider, ... }。
@@ -1941,6 +1945,7 @@ const PANEL_MODULE = {
           badge(inject.chars > 0 ? 'good' : 'muted', '注入正文 ' + fmt(inject.chars) + ' 字符 · ' + (inject.source ?? 'unknown')),
           badge(provision.tone ?? 'muted', '一步到位 ' + (provision.status ?? '未知') + (provision.provider ? ' · ' + provision.provider : '')),
           badge(flags.promptTrim ? 'good' : 'muted', flags.promptTrim ? '提示词裁剪开' : '提示词裁剪关'),
+          badge(flags.minimalPrompt === false ? 'muted' : 'good', flags.minimalPrompt === false ? '极简提示关' : '极简提示开'),
           badge(flags.schemaTrim ? 'good' : 'muted', flags.schemaTrim ? 'schema 瘦身开' : 'schema 瘦身关'),
           badge(state.writable === false ? 'bad' : 'good', state.writable === false ? '设置只读' : '设置可写'),
         ),
@@ -2058,6 +2063,8 @@ const PANEL_MODULE = {
               h('span', { style: S.label }, label),
               h('input', {
                 type: 'checkbox',
+                name: key,
+                'aria-label': label,
                 disabled: readOnly,
                 checked: draft.booleans[key] === true,
                 onChange: (event) =>

@@ -53,6 +53,7 @@ const config = {
   dropSections: [],
   dropContexts: [],
   promptTrim: true,
+  // 不写 keepInjectedKinds：本地必须走内置默认白名单 [time-context, runtime-context]。
   schemaTrim: true,
   toolDescLimit: 140,
   toolParamDescLimit: 90,
@@ -68,7 +69,12 @@ const config = {
       injectText: 'LITE HARNESS FOR DOUBAO',
       toolDescLimit: 24,
       skillCatalog: ['qwen-nsfw-lite'],
+      // 没有自己的 keepInjectedKinds：非本地的显式 override 不套本地白名单，老行为不变。
     },
+    // 远端但要自定义注入策略：必须自己点名 keepInjectedKinds 才启用（替换默认，不是追加）。
+    'custom-remote': { keepInjectedKinds: ['skill-catalog'] },
+    // 老用户想完全保留以前「所有注入都放行」的行为：一个 * 退出白名单。
+    'legacy-remote': { keepInjectedKinds: ['*'] },
   },
 }
 
@@ -164,6 +170,53 @@ check('source.entries kept intact for digest stability', scopedCatalog.source.en
 const otherScoped = await runPre(deepseek)
 const otherCatalog = otherScoped.messages.find((m) => m.source?.kind === 'skill-catalog')
 check('deepseek catalog untouched', otherCatalog.content[0].text === 'FULL CATALOG WITH MANY SKILLS')
+
+console.log('\n=== keepInjectedKinds: 本地默认白名单，只放行 time/runtime，交互消息保留 ===')
+{
+  const local = agentFor('local-llamacpp')
+  const injected = [
+    { id: 'm-inst', role: 'user', content: [{ type: 'text', text: 'AGENTS BIG' }], source: { kind: 'agent-instructions', form: 'instructions' } },
+    { id: 'm-skill', role: 'user', content: [{ type: 'text', text: 'CATALOG BIG' }], source: { kind: 'skill-catalog', form: 'catalog' } },
+    { id: 'm-time', role: 'user', content: [{ type: 'text', text: 'TIME' }], source: { kind: 'time-context', form: 'snapshot' } },
+    { id: 'm-mn-instr', role: 'user', content: [{ type: 'text', text: 'MNEMON ROUTING' }], source: { kind: 'dsh-mnemon', form: 'instructions' } },
+    { id: 'm-mn-snap', role: 'user', content: [{ type: 'text', text: 'MNEMON SNAPSHOT' }], source: { kind: 'dsh-mnemon', form: 'memory-snapshot' } },
+    { id: 'm-runtime', role: 'user', content: [{ type: 'text', text: 'RUNTIME' }], source: { kind: 'runtime-context', form: 'snapshot' } },
+    // 第三方/未知插件注入：没在名单里就必须丢。
+    { id: 'm-debug', role: 'user', content: [{ type: 'text', text: 'DEBUG NUDGE' }], source: { kind: 'dsh-better-debug' } },
+    { id: 'm-future', role: 'user', content: [{ type: 'text', text: 'FUTURE PLUGIN' }], source: { kind: 'some-future-plugin', form: 'snapshot' } },
+    { id: 'm-spine', role: 'user', content: [{ type: 'text', text: 'SPINE CHECKPOINT' }], source: { kind: 'spine-checkpoint' } },
+    { id: 'm-heartbeat', role: 'user', content: [{ type: 'text', text: 'HEARTBEAT' }], source: { kind: 'heartbeat', form: 'snapshot' } },
+    // 以下不是自动背景注入：真实用户输入 / 事件通知 / agent 间通信 / 显式触发，必须保留。
+    { id: 'm-user', role: 'user', content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } },
+    { id: 'm-jobs', role: 'user', content: [{ type: 'text', text: 'JOB DONE' }], source: { kind: 'tool-jobs', form: 'notice', summary: 'job done' } },
+    { id: 'm-agent', role: 'user', content: [{ type: 'text', text: 'FROM AGENT' }], source: { kind: 'agent-message', form: 'relay' } },
+    { id: 'm-skillcall', role: 'user', content: [{ type: 'text', text: 'LOADED SKILL BODY' }], source: { kind: 'skill-invocation' } },
+    { id: 'm-ptc', role: 'user', content: [{ type: 'text', text: 'PTC RESET NOTICE' }], source: { kind: 'ptc-mode' } },
+    { id: 'm-approval', role: 'user', content: [{ type: 'text', text: 'APPROVED' }], source: { kind: 'user-approval' } },
+  ]
+  const run = async (agent) => {
+    let decision = { kind: 'enter', messages: [...injected] }
+    for (const fn of [...preStep].reverse()) decision = await fn({ agent, messages: [] }, async () => decision)
+    return decision
+  }
+  const expected = ['time-context', 'runtime-context', 'user', 'tool-jobs', 'agent-message', 'skill-invocation', 'ptc-mode', 'user-approval']
+  const out = await run(local)
+  const kinds = out.messages.map((m) => m.source?.kind)
+  check('默认白名单：本地只留 time-context / runtime-context + 交互消息', JSON.stringify(kinds) === JSON.stringify(expected), JSON.stringify(kinds))
+  check('第三方 / 未知注入全部丢弃（better-debug / future / spine / heartbeat）', !['dsh-better-debug', 'some-future-plugin', 'spine-checkpoint', 'heartbeat'].some((k) => kinds.includes(k)))
+  check('保留的消息是原对象（不改正文）', out.messages.every((m) => injected.includes(m)))
+  const autoLocalOut = await run(agentFor('local-qwen'))
+  check('未写 routeOverrides 的本地 provider 也默认套白名单', JSON.stringify(autoLocalOut.messages.map((m) => m.source?.kind)) === JSON.stringify(expected))
+  const cloudOut = await run(deepseek)
+  check('普通云端 provider 一条都不删', cloudOut.messages.length === injected.length && cloudOut.messages.every((m, i) => m === injected[i]), `${cloudOut.messages.length}/${injected.length}`)
+  const doubaoOut = await run(doubao)
+  check('非本地显式 override 没写策略：老行为不变，一条不删', doubaoOut.messages.length === injected.length, `${doubaoOut.messages.length}/${injected.length}`)
+  const customOut = await run(agentFor('custom-remote'))
+  const customKinds = customOut.messages.map((m) => m.source?.kind)
+  check('显式 override [skill-catalog] 替换默认：只额外放行 skill-catalog', customKinds.includes('skill-catalog') && !customKinds.includes('time-context') && !customKinds.includes('dsh-mnemon') && customKinds.includes('user'), JSON.stringify(customKinds))
+  const legacyOut = await run(agentFor('legacy-remote'))
+  check("显式 override ['*'] 全部放行（老用户退出白名单）", legacyOut.messages.length === injected.length, `${legacyOut.messages.length}/${injected.length}`)
+}
 
 console.log('\n=== routeOverrides: 旧会话里已发布的全量目录被替换 ===')
 const oldEvent = { type: 'user/message', seq: 3, data: catalog }

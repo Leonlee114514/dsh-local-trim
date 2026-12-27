@@ -58,6 +58,7 @@ const STATUS = {
   values: {
     enabled: true,
     promptTrim: true,
+    minimalPrompt: true,
     schemaTrim: true,
     launchTimeout: 180,
     smokeTimeout: 60,
@@ -74,7 +75,7 @@ const STATUS = {
     trim: { seen: true, provider: 'trae-global', charsIn: 40069, charsOut: 40069, savedPct: 0 },
     inject: { chars: 983, source: 'C:/Users/Lyonl/.dsh/local-llm/light-inject.md' },
     provision: { tone: 'muted', status: 'none' },
-    flags: { promptTrim: true, schemaTrim: true, debugWrap: false },
+    flags: { promptTrim: true, minimalPrompt: true, schemaTrim: true, debugWrap: false },
     providers: [
       {
         id: 'local-ollama',
@@ -553,6 +554,36 @@ await ok('可写态下这些控件照旧能改（只读压得太狠也是 bug）
   const disabled = panel.fields.filter((props) => props.disabled === true)
   assert.equal(disabled.length, 0, '可写态下有 ' + disabled.length + ' 个输入框被误灰')
   assert.notEqual(buttonByText(panel, '保存').disabled, true, '可写态下「保存」不该灰')
+})
+
+await ok('前端同步：极简提示状态徽章 + 高级配置开关回显（默认真 / 关闭假）', async () => {
+  const panel = mount({ bodies: { status: STATUS } })
+  panel.commit()
+  await panel.flushEffects()
+  const text = panel.commit()
+  assert.match(text, /极简提示开/)
+  assert.match(text, /极简系统提示：本地只留 light-inject/)
+  const boxes = panel.fields.filter((props) => props.type === 'checkbox')
+  const minimalBox = boxes.find((props) => props.name === 'minimalPrompt')
+  assert.ok(minimalBox, '没找到 minimalPrompt 复选框')
+  assert.equal(minimalBox.checked, true, 'minimalPrompt=true 时开关应勾上')
+  panel.dispose()
+
+  const OFF = {
+    ...STATUS,
+    values: { ...STATUS.values, minimalPrompt: false },
+    status: { ...STATUS.status, flags: { ...STATUS.status.flags, minimalPrompt: false } },
+  }
+  const panelOff = mount({ bodies: { status: OFF } })
+  panelOff.commit()
+  await panelOff.flushEffects()
+  const textOff = panelOff.commit()
+  assert.match(textOff, /极简提示关/)
+  const boxesOff = panelOff.fields.filter((props) => props.type === 'checkbox')
+  const minimalBoxOff = boxesOff.find((props) => props.name === 'minimalPrompt')
+  assert.ok(minimalBoxOff, 'OFF 载荷里没找到 minimalPrompt 复选框')
+  assert.equal(minimalBoxOff.checked, false, 'minimalPrompt=false 时开关应关闭')
+  panelOff.dispose()
 })
 
 console.log('\n' + passed + ' 项通过')

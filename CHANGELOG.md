@@ -4,6 +4,37 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.8.0] - 2026-12-28
+
+一句话：**本地模型只看见该看见的** —— 系统提示默认只剩 light-inject，工具广告面只发白名单，背景上下文默认只放行时间与运行环境；同时修掉「面板说裁了、写进会话的系统消息还是全文」的假裁剪。
+
+### 极简本地暴露面（默认行为变更）
+
+- 新增 `minimalPrompt`，默认 `true`。本地 provider 的系统提示只保留 light-inject 注入段；`harness:identity`、`tool:*` 说明、`runtime-facts`、技能/插件说明以及 `assembly.contexts` 全部不发给模型。需要 DSH 原生说明时设 `minimalPrompt: false`。
+- 非本地的显式 `routeOverrides`（例如豆包）没有写 `minimalPrompt` 时维持原行为，不会被极简默认误伤；普通云端 provider 仍原样放行。
+- 最终 `tools` 广告面在接管层再按 `keep` 过滤一次。实测桌面 preset 的 scoped 工具 `cua_run_code` 不在 `keep` 里却能绕过 `tools.restrict` 漏进请求头；现在只广告白名单命中的工具（命中为空时原样放行，避免配置写错导致工具面被清空）。
+- README 更新推荐的本机精简集：`bash`、`pwsh`、`read`、`write`、`edit`、`glob`、`grep`、`job_output`、`job_list`、`job_kill`。
+
+### 自动注入上下文白名单
+
+- 新增 `keepInjectedKinds`，默认 `['time-context', 'runtime-context']`。本地 provider 下 `AGENTS.md`、技能目录、记忆快照/召回、调试插件观察、心跳等第三方或未知 `source.kind` 不再写入会话、不再发给模型；`['*']` 可完全退出白名单。
+- 真实用户输入、技能调用、审批/回退、agent 通信、子代理回报以及 `notice` / `relay` 事件通知始终保留 —— 它们是运行协议，裁掉会直接坏功能。
+- `routeOverrides[provider].keepInjectedKinds` 可按 provider 覆盖；非本地显式 override 只有自己写了这个字段才启用。旧会话里已经写入的历史注入不追溯删除。
+
+### 修复
+
+- **持久化系统消息假裁剪**：旧实现只改装配返回值 `sections`，宿主写进会话的 `system/message` 仍取瀑布前的 `systemUpdates`，出现日志写 `39139→5151`、落盘却是完整 19 块的情况。现在按段名同步改写 `systemUpdates`（被删的段记空串撤回，被改的段换正文），并覆盖无完整段、非 complete 的普通删段路径。
+- 瀑布层做出的改写 / 新增决定通过短 TTL 的 pending 记录交给最外层接管，避免两层 waterfall / takeover 各算一遍或漏掉。
+- 面板 `flags` 增加 `minimalPrompt`，状态带显示「极简提示开/关」；高级配置新增复选框（带 `name` / `aria-label`），默认值、回显、保存三处同步。
+
+### 测试
+
+- `test/complete.mjs`：新增 scoped 工具广告面过滤回归；无完整段场景验证系统消息只剩轻量正文，不再保留旧身份段。
+- `test/hostnames.mjs`：覆盖极简默认全丢，以及 `minimalPrompt: false` 时旧的按名单选择性裁剪仍可用。
+- `test/route-override.mjs`：覆盖默认白名单、第三方/未知 kind 丢弃、交互消息保留、provider 覆盖替换、`['*']` 退出、云端与非本地 override 不受影响。
+- `test/selfcheck.mjs`、`test/client.mjs`：覆盖只留注入段与 `assembly.contexts` 清空；面板渲染徽章、开关勾选/关闭态。
+- `npm run verify` 全量通过。
+
 ## [0.7.1] - 2026-12-25
 
 全流程复审后的修复版：不新增功能，集中修补导入/采用/对齐/预检链路里会静默做错事的接缝。
