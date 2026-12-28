@@ -4,6 +4,23 @@
 每条都写「为什么」而不只是「改了什么」—— 这个插件的坑大多来自 DSH 宿主的隐式约定，
 不记下来下次还会踩。
 
+## [0.8.1] - 2026-12-29
+
+一句话：**本地模型的思考开关普适化** —— 不再给某一个 Qwen 模型手写，插件生成的所有本地模型统一公布 `Off / High`，模板的 `enable_thinking` 随推理等级动态取值。
+
+### 普适的二元思考映射
+
+- `buildProfile`、模型追加/对齐、`buildImportProfile` 生成的模型统一写 `reasoningEfforts: { off: null, high: 'high' }`，替换旧的 `off + low` 占位。本地模型模板的实际粒度是二元开关，开启后默认行为就是 high，不再编造 low / medium 等不存在的粒度。
+- 默认 `compat` 从写死的 `enable_thinking: false` 改为 `{$var: 'thinking.enabled'}`。pi-ai 的 chat-template dispatcher 会按当前推理等级把它解析为布尔值：选 Off 发 false，选 High 发 true。原来的静态值让右下角菜单选什么都关着思考。
+- 导入/采用面板的勾选项改为「默认开启思考（右下角仍可切 Off / High）」：勾选时写入 provider 级 `reasoning: high` 作为默认档，同时保留两档；不勾时默认 Off。`provision.chatTemplateKwargs: null` 仍保留为显式退出动态注入的高级口。
+- 新增 `upgradeThinkingProfile()` 纯函数与一次性启动/真实请求迁移：只处理本地路由命中、`api: openai-completions`、且是旧插件生成形状（chat-template + 布尔 `enable_thinking`，或 `off + low` 占位）的配置，自动升级为动态变量 + Off/High。用户手调的更细档位、`reasoningEfforts: false` 的非思考模型、没有二元 dispatch 的普通 openai 格式、云端 provider 均不碰；测试覆盖不原地改入参、幂等与旧 true 的默认 High 语义。
+- 边界说明：该映射要求模型模板支持运行时 `enable_thinking`（Qwen3 / Qwen3.5 及多数 llama.cpp、vLLM、LM Studio 模板）；永远思考或完全不思考的模型模板会忽略该变量，后者可用 `reasoningEfforts: false` 隐藏推理菜单。
+
+### 测试
+
+- `test/provision.mjs` 新增动态变量、Off/High、迁移幂等、保留更细档位、不碰 opt-out / openai 默认格式 / qwen 原生二元格式等回归。
+- `test/panel.mjs`、`test/panel-host.mjs` 更新导入/采用的默认档断言；`npm run verify` 全量通过。
+
 ## [0.8.0] - 2026-12-28
 
 一句话：**本地模型只看见该看见的** —— 系统提示默认只剩 light-inject，工具广告面只发白名单，背景上下文默认只放行时间与运行环境；同时修掉「面板说裁了、写进会话的系统消息还是全文」的假裁剪。

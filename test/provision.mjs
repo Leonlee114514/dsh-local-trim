@@ -20,6 +20,7 @@ import {
   probeFirstAvailable,
   registerProvider,
   unregisterProvider,
+  upgradeThinkingProfile,
 } from '../lib/provision.js'
 // 测试会调 apply()，把日志写到临时文件，别污染 ~/.dsh/local-llm/local-trim.log。
 import { readFileSync } from 'node:fs'
@@ -114,9 +115,10 @@ check('窗口取自 n_ctx', profile.defaultContextWindow === 65536)
 check('maxTokens 取自 n_predict', profile.defaultMaxTokens === 8192)
 check('模型带 input:text', JSON.stringify(profile.models[0].input) === '["text"]')
 check('显示名带后端', profile.displayName.includes('llama.cpp'), profile.displayName)
-check('默认关思考（避免 content 被 reasoning 吃光）', profile.compat?.chatTemplateKwargs?.enable_thinking === false)
+check('默认公布二元思考档 Off / High', JSON.stringify(profile.models?.[0]?.reasoningEfforts) === '{"off":null,"high":"high"}', JSON.stringify(profile.models?.[0]?.reasoningEfforts))
 check('thinkingFormat 一起写进 compat', profile.compat?.thinkingFormat === 'chat-template')
-check('模型声明 reasoningEfforts（否则 enable_thinking 发不出去）', profile.models?.[0]?.reasoningEfforts?.low === 'low')
+check('enable_thinking 绑定 thinking.enabled 动态变量（不是写死常量）', profile.compat?.chatTemplateKwargs?.enable_thinking?.$var === 'thinking.enabled', JSON.stringify(profile.compat?.chatTemplateKwargs))
+check('未指定默认档时交给 DSH 的 implied default（Off）', profile.reasoning === undefined)
 check('默认不声明 apiKeyEnv（声明了就必须能解析到值，否则选择器里看不到这个 provider）', profile.apiKeyEnv === undefined, String(profile.apiKeyEnv))
 check('默认带一个兜底 Authorization 头（pi-ai 没有 key 也没有这个头会直接抛）', profile.headers?.Authorization === 'Bearer local', JSON.stringify(profile.headers))
 
@@ -140,6 +142,27 @@ const named = buildProfile({
 })
 check('显式给了 apiKeyEnv 才写进去', named.apiKeyEnv === 'MY_LOCAL_KEY', String(named.apiKeyEnv))
 check('声明了凭据引用就不再塞兜底 Authorization（会和真 key 抢同一个头）', named.headers === undefined, JSON.stringify(named.headers))
+
+console.log('\n=== 5b. thinking 旧配置升级（普适生成 Off / High） ===')
+{
+  const legacy = { api: 'openai-completions', compat: { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: false } }, models: [{ id: 'm', reasoningEfforts: { off: null, low: 'low' } }] }
+  const up = upgradeThinkingProfile(legacy)
+  check('旧静态 false + low → 动态变量 + Off/High', up.changed === true && up.profile.compat.chatTemplateKwargs.enable_thinking.$var === 'thinking.enabled' && JSON.stringify(up.profile.models[0].reasoningEfforts) === '{"off":null,"high":"high"}', JSON.stringify(up.profile))
+  check('升级返回新对象，不原地改入参', legacy.compat.chatTemplateKwargs.enable_thinking === false && legacy.models[0].reasoningEfforts.low === 'low')
+  check('已经是 Off/High + 动态变量时不重复改', upgradeThinkingProfile(up.profile).changed === false)
+  const trueLegacy = { api: 'openai-completions', compat: { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: true } }, models: [{ id: 'm', reasoningEfforts: { off: null, low: 'low' } }] }
+  const upTrue = upgradeThinkingProfile(trueLegacy)
+  check('旧静态 true 升级后保留默认开启意图（reasoning=high）', upTrue.changed === true && upTrue.profile.reasoning === 'high' && upTrue.profile.compat.chatTemplateKwargs.enable_thinking.$var === 'thinking.enabled')
+  const richer = { api: 'openai-completions', compat: { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' } } }, models: [{ id: 'm', reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } }] }
+  check('用户手调的更细档位保留，不压成两档', upgradeThinkingProfile(richer).changed === false)
+  const optOut = { api: 'openai-completions', compat: { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: false } }, models: [{ id: 'embed', reasoningEfforts: false }] }
+  check('显式 reasoningEfforts:false 的非思考模型不被升级成可思考', upgradeThinkingProfile(optOut).profile.models[0].reasoningEfforts === false)
+  const openaiOnly = { api: 'openai-completions', models: [{ id: 'm', reasoningEfforts: { off: null, low: 'low' } }] }
+  check('没有二元 dispatch 的 openai 默认格式不乱改', upgradeThinkingProfile(openaiOnly).changed === false)
+  const qwen = { api: 'openai-completions', compat: { thinkingFormat: 'qwen-chat-template' }, models: [{ id: 'm' }] }
+  const upQwen = upgradeThinkingProfile(qwen)
+  check('qwen-chat-template 原生二元格式也补成 Off/High', upQwen.changed === true && upQwen.profile.models[0].reasoningEfforts.high === 'high')
+}
 
 console.log('\n=== 6. 写 settings ===')
 const writes = []

@@ -389,7 +389,7 @@ console.log('\n=== 5. import：探测 → 写 settings → 试跑 ===')
   const written = updates.at(-1).patch.providers['local-llamacpp']
   check('默认显示名只含后端与稳定 id', written.displayName === 'llama.cpp · local-llamacpp', String(written.displayName))
   check('profile 带 baseURL', written.baseURL === 'http://127.0.0.1:8090/v1', written.baseURL)
-  check('profile 默认关思考模式', written.compat?.chatTemplateKwargs?.enable_thinking === false)
+  check('profile 默认公布 Off/High 且 enable_thinking 动态绑定', written.compat?.chatTemplateKwargs?.enable_thinking?.$var === 'thinking.enabled' && written.models?.[0]?.reasoningEfforts?.high === 'high')
   check('profile 带 thinkingFormat', written.compat?.thinkingFormat === 'chat-template')
   check('试跑通过并带回耗时', body.smoke?.ok === true && Number.isFinite(body.smoke.ms), `ms=${body.smoke?.ms}`)
   check('试跑回复内容带回来', body.smoke?.text === '好')

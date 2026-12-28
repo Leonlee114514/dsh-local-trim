@@ -689,25 +689,27 @@ await ok('挑模型：精确优先，其次大小写不敏感', () => {
   assert.equal(pickModel([], 'x'), undefined)
 })
 
-await ok('默认关掉思考模式（本地小模型最常踩的坑）', () => {
+await ok('默认公布 Off / High，enable_thinking 动态跟随档位（默认 Off）', () => {
   const parsed = parseImportInput({ endpoint: 'http://127.0.0.1:8090', model: 'qwen3-4b' })
   const profile = buildImportProfile(parsed, { contextWindow: 32768, maxTokens: 4096 })
   assert.equal(profile.baseURL, 'http://127.0.0.1:8090/v1')
   assert.equal(profile.models[0].id, 'qwen3-4b')
   assert.equal(profile.models[0].contextWindow, 32768)
   assert.equal(profile.models[0].maxTokens, 4096)
-  assert.deepEqual(profile.compat.chatTemplateKwargs, { enable_thinking: false })
+  assert.deepEqual(profile.compat.chatTemplateKwargs, { enable_thinking: { $var: 'thinking.enabled' } })
   // thinkingFormat 必须一起写，否则宿主的 openai 分支不会把 kwarg 发出去
   assert.equal(profile.compat.thinkingFormat, 'chat-template')
   // reasoningEfforts 把 reasoning 顶到 true，chatTemplateKwargs 才进请求体
-  assert.equal(profile.models[0].reasoningEfforts.off, null)
+  assert.deepEqual(profile.models[0].reasoningEfforts, { off: null, high: 'high' })
+  assert.equal(profile.reasoning, undefined, '未勾默认开启时默认档是 Off')
 })
 
-await ok('thinking=true 时不写 compat', () => {
+await ok('thinking=true：仍保留动态菜单，只是默认档设为 High', () => {
   const parsed = parseImportInput({ endpoint: 'http://127.0.0.1:8090', model: 'qwen3-4b', thinking: true })
   const profile = buildImportProfile(parsed, {})
-  const text = JSON.stringify(profile)
-  assert.equal(text.includes('chatTemplateKwargs'), false)
+  assert.deepEqual(profile.compat.chatTemplateKwargs, { enable_thinking: { $var: 'thinking.enabled' } })
+  assert.deepEqual(profile.models[0].reasoningEfforts, { off: null, high: 'high' })
+  assert.equal(profile.reasoning, 'high')
 })
 
 await ok('探测层给的猜测窗口（guessedContext）不固化进 profile', () => {

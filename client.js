@@ -1040,7 +1040,7 @@ const PANEL_MODULE = {
                   checked: form.thinking === true,
                   onChange: (event) => setForm((prev) => ({ ...prev, thinking: event.target.checked })),
                 }),
-                '保留思考模式',
+                '默认开启思考（右下角仍可切 Off / High）',
               ),
               // 加载方式：空 = 交给 llama.cpp 自己决定（auto）。别默认关 mmap——
               // gguf 走 mmap 落在可回收的 page cache，关掉才是真吃满内存。
@@ -1186,7 +1186,7 @@ const PANEL_MODULE = {
               checked: form.thinking === true,
               onChange: (event) => setForm((prev) => ({ ...prev, thinking: event.target.checked })),
             }),
-            '保留思考模式',
+            '默认开启思考（右下角仍可切 Off / High）',
           ),
           h(
             'label',

@@ -120,9 +120,11 @@ grep -c 'Mindmap editing' "$f"   # 期望 0
 
 自动写入的 profile 里有三样东西是必须的，手写时别漏：
 
-1. `compat.thinkingFormat: chat-template` + `chatTemplateKwargs.enable_thinking: false` —— 否则 `max_tokens` 全花在 `reasoning_content` 上，`content` 是空串。
-2. `models[].reasoningEfforts: { off: null, low: low }` —— `model.reasoning === true` 的前提。
+1. `compat.thinkingFormat: chat-template` + `chatTemplateKwargs.enable_thinking: { $var: thinking.enabled }` —— pi-ai 按右下角「推理等级」把变量换成 true/false；选 `Off` 不生成思考，选 `High` 开启思考。以前写死 `false` 会让菜单形同虚设。
+2. `models[].reasoningEfforts: { off: null, high: high }` —— 公布二元档位并让 `model.reasoning === true`。不写 provider 级 `reasoning` 时默认 Off；导入时勾「默认开启思考」会保存 `reasoning: high`，菜单仍可切回 Off。
 3. `headers.Authorization: Bearer local` —— pi-ai 要求有 key 或头，否则抛 `No API key for provider`；llama.cpp 更安静，直接返回空 completion。
+
+旧版插件生成过的 `enable_thinking: false` + `low: low` 会在启动/首次真实请求时自动升级成上面的动态形式（只动本地 provider、只认旧生成形状；用户手调的更细档位或 `reasoningEfforts: false` 不碰）。
 
 不要为了「随便填个值」写 `apiKeyEnv`：环境变量缺失会 `MISSING_CREDENTIAL` → `listModels` 空 → 模型选择器里一个模型都看不到。`chatTemplateKwargs: null` 在 v0.5.7 起会真的清掉旧值。
 
@@ -154,17 +156,24 @@ providers:
       maxTokensField: max_tokens
       thinkingFormat: chat-template
       chatTemplateKwargs:
-        enable_thinking: false
+        enable_thinking:
+          $var: thinking.enabled
     models:
       - id: my-local
         name: My Local
         contextWindow: 65536
         maxTokens: 8192
         input: [text]
-        reasoningEfforts: { off: null, low: low }
+        reasoningEfforts: { off: null, high: high }
 ```
 
 `defaultContextWindow` 只在 provider 重新解析时生效 —— 改完必须重启 DSH。
+
+### 统一的 Off / High 思考开关
+
+插件自动写入/导入/对齐/归并生成的本地模型统一公布 `Off`（关闭思考）与 `High`（开启思考）。DSH/pi-ai 负责按协议分派：`chat-template` 看 `$var: thinking.enabled` 的布尔值，`qwen` / `qwen-chat-template` / `zai` / `together` / `deepseek` 本身也是按 reasoning 真假走二元分支。模型模板若使用 `enable_thinking`（Qwen3 / Qwen3.5 及多数 llama.cpp、vLLM、LM Studio 模板），这一套可直接对应。
+
+边界：它控制的是「模板支持运行时 enable_thinking 开关」的模型。永远思考的推理模型（如固定蒸馏 R1 模板）或根本不思考的普通模型，模板会忽略这个变量；后者可把该模型设为 `reasoningEfforts: false`，菜单就不再显示推理等级。`provision.chatTemplateKwargs: null` 仍是显式退出动态注入的高级选项。
 
 ### Ollama
 
