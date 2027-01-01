@@ -191,5 +191,58 @@ console.log('\n=== 6. 两个读法都没有时，不许假装裁过 ===')
   check('没抛异常，也没瞎裁', tools.calls.length === 0, `调用 ${tools.calls.length} 次`)
 }
 
+console.log('\n=== 7. 0.4.0：getAll 返回受限视图时，keep 扩项仍能生效 ===')
+{
+  // 0.4.0 的 tools.getAll(scope) 只返回通过本 scope 限制的工具，且 restrict/off 同步触发 tools/change。
+  const all = [...HOST_GLOBAL]
+  let restricted = null
+  const handlers = []
+  const fire = () => {
+    for (const h of [...handlers]) h()
+  }
+  const stateful = {
+    getAll: () => (restricted ? all.filter((n) => restricted.has(n)) : all).map((name) => ({ name, description: 'x'.repeat(300), parameters: {} })),
+    restrict: ({ allow }) => {
+      restricted = new Set(allow)
+      fire()
+      return () => {
+        restricted = null
+        fire()
+      }
+    },
+  }
+  const agent = {
+    id: 'compat-agent',
+    session: {},
+    options: { provider: 'local-qwen', model: 'qwen3' },
+    ctx: { tools: stateful },
+    model: { current: () => ({ provider: 'local-qwen', model: 'qwen3' }) },
+  }
+  const ctx = {
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    get: (n) => (n === 'tools' ? stateful : n === 'agents' ? { list: () => [agent] } : undefined),
+    systemPrompt: { assemble: async () => ({ sections: [], contexts: [], tools: [] }) },
+    on: (ev, fn) => {
+      if (ev === 'tools/change') handlers.push(fn)
+      return () => {}
+    },
+    effect: () => {},
+    inject: () => {},
+  }
+  const config = { enabled: true, routes: ['local-qwen'], keep: ['read', 'bash'], injectText: 'L', selfCheck: false, provision: false }
+  apply(ctx, config)
+  const snap = () => (restricted ? [...restricted].sort().join(',') : '(unrestricted)')
+  check('初始只装 keep 内的工具', snap() === 'bash,read', snap())
+  config.keep = ['read', 'bash', 'todo_write']
+  fire()
+  check('keep 新增 todo_write：受限视图下也能扩进来', (restricted ? [...restricted] : []).includes('todo_write'), snap())
+  config.keep = ['read']
+  fire()
+  check('keep 收缩回 read', snap() === 'read', snap())
+  config.keep = ['read', 'bash', 'todo_write']
+  fire()
+  check('再扩一次仍生效（不是一次性）', snap() === 'bash,read,todo_write', snap())
+}
+
 console.log(`\n${fail === 0 ? '=== 兼容性用例全部通过 ===' : `=== ${fail} 项失败 ===`}`)
 process.exit(fail === 0 ? 0 : 1)

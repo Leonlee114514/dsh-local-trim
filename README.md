@@ -412,7 +412,12 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 
 ## 兼容的宿主版本
 
-`0.6.0` 起同时适配 **DSH 0.2.2 与 0.3.0**（0.3.0 现为 npm `latest`），两版共用同一份代码，靠能力探测分流，不做版本号判断。
+`0.6.0` 起同时适配 **DSH 0.2.2 与 0.3.0**；`0.8.2` 起再加上 **DSH 0.4.0**（在 `0.4.0-rc.2` 上验证）。三版共用同一份代码，靠能力探测分流，不做版本号判断。
+
+0.4.0 改动里与插件直接相关的两处（0.8.2 已跟进）：
+
+- `tools.getAll(agent)` 返回受限后的视图。插件现在先释放旧限制、在未受限视图上枚举、再重装白名单，面板里扩项/缩项都能即时生效。
+- 新增三类不带 `form` 的功能性消息 `user-question-reply`、`schedule`、`session-auto-resume`。它们已加入 `INTERACTIVE_MESSAGE_KINDS`，本地路由下不再被注入白名单误丢。
 
 `0.6.1` 起**不依赖 dsh-purge**：带 `complete: true` 的段（`dsh-persona` 的 `complete` 配置、purge-safe 的 minimal 预设、任何第三方插件注册的完整段）一律原地换正文，装配返回值与会话里的系统消息两道关一起改。没有 purge 的机器上行为完全一致。
 
@@ -422,7 +427,7 @@ CI 跑 ubuntu-latest（Node 20 / 22 / 24）+ windows-latest + macos-latest（Nod
 |---|---|---|
 | `tools.schemas()` / `definitions()` 被删 | 工具面裁剪整块失效，面板照样显示「白名单 15 项」 | 先 `getAll(agent)`，失败退回 `schemas(agent)`；两个都抛才放弃 |
 | `restrict` 拒绝文案 `global` → `inherited` | 被拒的 scoped 名抠不出来，每轮整批不裁剪 | 正则两种措辞都认，允许混搭 |
-| `WebRoute.auth` 默认 `'required'` | 没有 Peer 时面板路由整片 503 | 15 条路由显式 `auth: 'anonymous'`（回环口，安全由自带 `guard()` 管） |
+| `WebRoute.auth` 默认 `'required'` | 没有 Peer 时面板路由整片 503 | 16 条路由显式 `auth: 'anonymous'`（回环口，安全由自带 `guard()` 管） |
 | `sessionProjections.stateOf()` 标 deprecated | 每轮装配刷一条 warn，日志被填满 | 先 `agent.model.current()`，投影只作兜底 |
 
 `engines.dsh` 仍是 `>=0.1.7-rc.1`：宿主的兼容检查带 `includePrerelease: true`（`dsh-app-boot/src/plugin-compatibility.ts:51`），prerelease 版本本来就在范围内，不需要放宽区间。**这个区间不是装饰**：不满足时宿主直接拒绝加载并抛错（`dsh-app-boot/lib/index.js:3054-3055`），不是警告；要强行装得用 `dsh plugin allow-version` 给具体版本开豁免。所以这里不写上界 —— 真正的兼容性由上面四条能力探测保证，写死上界只会在新版本上把插件误判成不可用。

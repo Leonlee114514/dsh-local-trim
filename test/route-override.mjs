@@ -193,13 +193,17 @@ console.log('\n=== keepInjectedKinds: 本地默认白名单，只放行 time/run
     { id: 'm-skillcall', role: 'user', content: [{ type: 'text', text: 'LOADED SKILL BODY' }], source: { kind: 'skill-invocation' } },
     { id: 'm-ptc', role: 'user', content: [{ type: 'text', text: 'PTC RESET NOTICE' }], source: { kind: 'ptc-mode' } },
     { id: 'm-approval', role: 'user', content: [{ type: 'text', text: 'APPROVED' }], source: { kind: 'user-approval' } },
+    // 0.4.0-rc.2 三类不带 form 的功能性消息，本地路由也必须保留。
+    { id: 'm-question', role: 'user', content: [{ type: 'text', text: 'ANSWER' }], source: { kind: 'user-question-reply' } },
+    { id: 'm-schedule', role: 'user', content: [{ type: 'text', text: 'SCHEDULE FIRED' }], source: { kind: 'schedule' } },
+    { id: 'm-resume', role: 'user', content: [{ type: 'text', text: 'RESUME' }], source: { kind: 'session-auto-resume' } },
   ]
   const run = async (agent) => {
     let decision = { kind: 'enter', messages: [...injected] }
     for (const fn of [...preStep].reverse()) decision = await fn({ agent, messages: [] }, async () => decision)
     return decision
   }
-  const expected = ['time-context', 'runtime-context', 'user', 'tool-jobs', 'agent-message', 'skill-invocation', 'ptc-mode', 'user-approval']
+  const expected = ['time-context', 'runtime-context', 'user', 'tool-jobs', 'agent-message', 'skill-invocation', 'ptc-mode', 'user-approval', 'user-question-reply', 'schedule', 'session-auto-resume']
   const out = await run(local)
   const kinds = out.messages.map((m) => m.source?.kind)
   check('默认白名单：本地只留 time-context / runtime-context + 交互消息', JSON.stringify(kinds) === JSON.stringify(expected), JSON.stringify(kinds))
